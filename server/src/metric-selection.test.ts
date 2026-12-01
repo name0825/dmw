@@ -51,6 +51,13 @@ test('applySelection drops unselected metrics and per-disk fields', () => {
   assert.deepEqual(applySelection(metrics, []), {})
 })
 
+test('an explicit empty disk list survives sanitizing and selection only when a disk metric is selected', () => {
+  assert.deepEqual(sanitizeExtraMetrics({ disks: [] }).disks, [])
+  assert.equal(sanitizeExtraMetrics({ disks: [{ name: '' }] }).disks, undefined)
+  assert.deepEqual(applySelection({ disks: [] }, ['disk_temp']), { disks: [] })
+  assert.deepEqual(applySelection({ disks: [] }, ['cpu_usage']), {})
+})
+
 test('physical disk inventory survives sanitization and selection without fabricated usage', () => {
   const metrics = sanitizeExtraMetrics({ disks: [
     { name: 'sda', kind: 'physical', sizeBytes: 2000398934016, usage: 90 },

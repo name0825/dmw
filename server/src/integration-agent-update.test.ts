@@ -61,7 +61,7 @@ after(async () => {
   fs.rmSync(databaseDirectory, { recursive: true, force: true })
 })
 
-test('an update request is delivered exactly once on the next heartbeat', async () => {
+test('an update request is resent with the same id until the agent acknowledges it', async () => {
   const app = buildApp()
   try {
     const apiKey = 'update-flow-key-1234567890'
@@ -75,11 +75,27 @@ test('an update request is delivered exactly once on the next heartbeat', async 
     const first = await heartbeat(app, apiKey, { agentVersion: '1.0.0' })
     assert.equal(first.statusCode, 200)
     assert.equal(first.json().update, true)
+    const updateId = first.json().updateId
+    assert.equal(typeof updateId, 'string')
     assert.equal((await updateRow(id)).update_state, 'delivered')
 
     const second = await heartbeat(app, apiKey, { agentVersion: '1.0.0' })
-    assert.equal('update' in second.json(), false)
+    assert.equal(second.json().update, true)
+    assert.equal(second.json().updateId, updateId)
     assert.equal((await updateRow(id)).update_state, 'delivered')
+
+    const mismatched = await heartbeat(app, apiKey, { agentVersion: '1.0.0', updateReport: { state: 'installing', requestId: 'other-request' } })
+    assert.equal(mismatched.json().updateId, updateId)
+    assert.equal((await updateRow(id)).update_state, 'delivered')
+
+    const acked = await heartbeat(app, apiKey, { agentVersion: '1.0.0', updateReport: { state: 'installing', requestId: updateId } })
+    assert.equal('update' in acked.json(), false)
+    assert.equal((await updateRow(id)).update_state, 'installing')
+
+    await heartbeat(app, apiKey, { agentVersion: '1.0.0', updateReport: { state: 'failed', message: '최신 릴리스가 이전에 롤백된 버전이라 설치를 차단했습니다', requestId: updateId } })
+    const row = await updateRow(id)
+    assert.equal(row.update_state, 'failed')
+    assert.equal(row.update_message, '최신 릴리스가 이전에 롤백된 버전이라 설치를 차단했습니다')
   } finally {
     await app.close()
   }
@@ -93,7 +109,7 @@ test('an agent update report is stored with its message, and invalid reports are
     await requestUpdate(app, id)
     await heartbeat(app, apiKey, { agentVersion: '1.0.0' })
 
-    for (const bad of [{ state: 'updated' }, { state: 'failed', message: 'x'.repeat(201) }, { state: 'failed', message: 5 }, 'failed']) {
+    for (const bad of [{ state: 'updated' }, { state: 'failed', message: 'x'.repeat(201) }, { state: 'failed', message: 5 }, 'failed', { state: 'installing', requestId: 5 }, { state: 'installing', requestId: 'x'.repeat(65) }]) {
       const response = await heartbeat(app, apiKey, { agentVersion: '1.0.0', updateReport: bad })
       assert.equal(response.statusCode, 200)
       assert.equal((await updateRow(id)).update_state, 'delivered')
@@ -214,6 +230,51 @@ test('a delivered or installing update with no progress for over 15 minutes beco
     await setState('installing', 16 * 60 * 1000)
     await heartbeat(app, apiKey, { agentVersion: '1.1.0' })
     assert.equal((await updateRow(id)).update_state, 'updated')
+  } finally {
+    await app.close()
+  }
+})
+
+test('the monitoring sweep fails stale delivered/installing updates without any heartbeat', async () => {
+  const { updateOfflineStates } = await import('./services/monitoring.js')
+  const apiKey = 'update-sweep-key-1234567890'
+  const id = await seedDevice(apiKey)
+  const setState = (state: string, ageMs: number) =>
+    getDb().run('UPDATE devices SET update_state = ?, update_message = NULL, update_state_at = ? WHERE id = ?', [state, new Date(Date.now() - ageMs).toISOString(), id])
+
+  await setState('installing', 60 * 1000)
+  await updateOfflineStates()
+  assert.equal((await updateRow(id)).update_state, 'installing')
+
+  for (const state of ['delivered', 'installing']) {
+    await setState(state, 16 * 60 * 1000)
+    await updateOfflineStates()
+    const row = await updateRow(id)
+    assert.equal(row.update_state, 'failed')
+    assert.equal(row.update_message, AGENT_UPDATE_TIMEOUT_MESSAGE)
+  }
+
+  await setState('requested', 16 * 60 * 1000)
+  await updateOfflineStates()
+  assert.equal((await updateRow(id)).update_state, 'requested')
+})
+
+test('an explicit empty disk list clears the stored snapshot, an omitted one preserves it', async () => {
+  const app = buildApp()
+  try {
+    const apiKey = 'disk-clear-key-1234567890'
+    const id = await seedDevice(apiKey)
+    await getDb().run('UPDATE devices SET metric_selection = ? WHERE id = ?', [JSON.stringify(['disk_temp']), id])
+    const disksJson = async () => (await getDb().get('SELECT disks_json FROM device_metrics_latest WHERE device_id = ?', [id]))?.disks_json
+
+    await heartbeat(app, apiKey, { disks: [{ name: 'C:', tempC: 40 }] })
+    assert.deepEqual(JSON.parse(await disksJson()), [{ name: 'C:', tempC: 40 }])
+
+    await heartbeat(app, apiKey, { cpuUsage: 1 })
+    assert.deepEqual(JSON.parse(await disksJson()), [{ name: 'C:', tempC: 40 }])
+
+    await heartbeat(app, apiKey, { disks: [] })
+    assert.deepEqual(JSON.parse(await disksJson()), [])
   } finally {
     await app.close()
   }

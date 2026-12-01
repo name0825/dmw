@@ -63,6 +63,13 @@ const ensureCredentials = async (args) => {
   } finally { unlock() }
 }
 
+const UPDATE_OUTCOME_REPORTS = {
+  up_to_date: { state: 'up_to_date', message: '새 업데이트가 없습니다' },
+  blocked_by_rollback: { state: 'failed', message: '최신 릴리스가 이전에 롤백된 버전이라 설치를 차단했습니다' },
+  already_staged: { state: 'failed', message: '최신 릴리스가 이미 설치되어 있지만 현재 실행 중인 버전에 적용되지 않았습니다' },
+  lock_conflict: { state: 'failed', message: '다른 업데이트 작업이 진행 중이라 이번 요청을 처리하지 못했습니다' },
+}
+
 const runHeartbeatLoop = async (intervalMs, noUpdate) => {
   const unlock = acquireLock('runtime')
   if (!unlock) { console.log('기존 에이전트가 실행 중입니다. 변경된 페어링을 자동으로 적용합니다.'); return }
@@ -77,24 +84,29 @@ const runHeartbeatLoop = async (intervalMs, noUpdate) => {
   let collect
   let pendingReport
   let requestedTask
+  let requestedUpdateId
+  let lastUpdateReport
+  const report = (updateReport) => {
+    pendingReport = requestedUpdateId ? { ...updateReport, requestId: requestedUpdateId } : updateReport
+    lastUpdateReport = pendingReport
+    lastHeartbeat = 0
+  }
   const runRequestedUpdate = async () => {
     if (noUpdate) {
       console.warn('--no-update로 실행 중이라 서버의 업데이트 요청을 거부합니다.')
-      pendingReport = { state: 'failed', message: '에이전트가 --no-update로 실행 중이라 업데이트를 거부했습니다' }
-      lastHeartbeat = 0
+      report({ state: 'failed', message: '에이전트가 --no-update로 실행 중이라 업데이트를 거부했습니다' })
       return
     }
-    pendingReport = { state: 'installing' }
-    lastHeartbeat = 0
+    report({ state: 'installing' })
     try {
       await updateTask
       if (!running) return
-      if (await checkForUpdate()) { console.log('업데이트 설치 완료. 새 버전으로 다시 시작합니다.'); process.exitCode = 75; running = false; return }
-      pendingReport = { state: 'up_to_date', message: '새 업데이트가 없습니다' }
+      const outcome = await checkForUpdate()
+      if (outcome === 'installed') { console.log('업데이트 설치 완료. 새 버전으로 다시 시작합니다.'); process.exitCode = 75; running = false; return }
+      report(UPDATE_OUTCOME_REPORTS[outcome] ?? { state: 'failed', message: `알 수 없는 업데이트 결과: ${outcome}` })
     } catch (error) {
-      pendingReport = { state: 'failed', message: String(error.message).slice(0, 200) }
+      report({ state: 'failed', message: String(error.message).slice(0, 200) })
     }
-    lastHeartbeat = 0
   }
   const stop = () => { running = false }
   process.once('SIGINT', stop)
@@ -105,8 +117,8 @@ const runHeartbeatLoop = async (intervalMs, noUpdate) => {
       const credentials = loadCredentials()
       if (credentials && !noUpdate && Date.now() >= nextUpdate) {
         nextUpdate = Date.now() + 6 * 60 * 60 * 1000
-        updateTask = checkForUpdate().then((updated) => {
-          if (updated && running) { console.log('업데이트 설치 완료. 새 버전으로 다시 시작합니다.'); process.exitCode = 75; running = false }
+        updateTask = checkForUpdate().then((outcome) => {
+          if (outcome === 'installed' && running) { console.log('업데이트 설치 완료. 새 버전으로 다시 시작합니다.'); process.exitCode = 75; running = false }
         }).catch((error) => console.warn(`업데이트 확인 실패: ${error.message}. 현재 버전을 계속 사용합니다.`))
       }
       const keyChanged = credentials && credentials.apiKey !== lastKey
@@ -121,9 +133,15 @@ const runHeartbeatLoop = async (intervalMs, noUpdate) => {
             const response = await sendHeartbeat(credentials.serverUrl, credentials.apiKey, metrics, sentReport)
             if (pendingReport === sentReport) pendingReport = undefined
             collect = parseCollectSelection(response) ?? collect
-            if (response?.update === true && !requestedTask) {
-              console.log('서버에서 업데이트를 요청했습니다.')
-              requestedTask = runRequestedUpdate().finally(() => { requestedTask = undefined })
+            if (response?.update === true) {
+              const updateId = typeof response.updateId === 'string' && response.updateId ? response.updateId : undefined
+              if (updateId && updateId === requestedUpdateId) {
+                if (!pendingReport && lastUpdateReport) { pendingReport = lastUpdateReport; lastHeartbeat = 0 }
+              } else if (!requestedTask) {
+                console.log('서버에서 업데이트를 요청했습니다.')
+                requestedUpdateId = updateId
+                requestedTask = runRequestedUpdate().finally(() => { requestedTask = undefined })
+              }
             }
             if (!confirmed) {
               confirmed = true
@@ -181,7 +199,12 @@ const main = async () => {
     try { await unpair(args.force) } finally { unlock() }
     return
   }
-  if (args.update) { installLauncher(); console.log(await checkForUpdate() ? '업데이트 설치 완료. 다음 실행에 적용됩니다.' : '새 업데이트가 없습니다.'); return }
+  if (args.update) {
+    installLauncher()
+    const outcome = await checkForUpdate()
+    console.log(outcome === 'installed' ? '업데이트 설치 완료. 다음 실행에 적용됩니다.' : (UPDATE_OUTCOME_REPORTS[outcome]?.message ?? '새 업데이트가 없습니다.'))
+    return
+  }
   let interval = Number(args.interval || process.env.DMW_HEARTBEAT_INTERVAL_MS || readState('settings.json')?.interval || 10000)
   if (!Number.isFinite(interval) || interval < 1000) throw new Error('heartbeat 주기는 1000ms 이상이어야 합니다.')
   if (interval > 20000) {

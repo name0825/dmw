@@ -55,12 +55,13 @@ const download = async (url, limit, fetchImpl) => {
 }
 export const checkForUpdate = async ({ fetchImpl = fetch, version = currentVersion } = {}) => {
   const unlock = acquireLock('update')
-  if (!unlock) return false
+  if (!unlock) return 'lock_conflict'
   try {
     const release = JSON.parse((await download('https://api.github.com/repos/name0825/dmw/releases/latest', 1024 * 1024, fetchImpl)).toString('utf8'))
     const next = String(release.tag_name || '').replace(/^(agent-)?v/, '')
-    if (release.draft || release.prerelease || !isNewerVersion(next, version)) return false
-    if (readState('active.json')?.version === next || readState('rollback.json')?.version === next) return false
+    if (release.draft || release.prerelease || !isNewerVersion(next, version)) return 'up_to_date'
+    if (readState('rollback.json')?.version === next) return 'blocked_by_rollback'
+    if (readState('active.json')?.version === next) return 'already_staged'
     const name = `dmw-agent-${next}.json`
     const assetUrl = (assetName) => {
       const asset = release.assets?.find((item) => item.name === assetName)
@@ -82,7 +83,7 @@ export const checkForUpdate = async ({ fetchImpl = fetch, version = currentVersi
         const check = spawnSync(process.execPath, [path.join(destination, 'src/index.js'), '--help'], { timeout: 15000, encoding: 'utf8', windowsHide: true })
         if (check.error || check.status !== 0) throw new Error('기존 업데이트 시작 검증 실패')
         activatePending(next)
-        return true
+        return 'installed'
       }
       // 내용이 다른 versions/<next>는 손상된 잔여물이므로 재검증된 다운로드로 다시 스테이징한다.
       if (readState('active.json')?.version === next) throw new Error('활성 버전 디렉토리가 손상되어 자동 복구할 수 없습니다')
@@ -110,6 +111,6 @@ export const checkForUpdate = async ({ fetchImpl = fetch, version = currentVersi
       throw error
     }
     activatePending(next)
-    return true
+    return 'installed'
   } finally { unlock() }
 }

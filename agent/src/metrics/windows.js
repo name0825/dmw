@@ -129,12 +129,14 @@ export const collectWindowsMetrics = async ({ exec = execFileAsync, select } = {
   const script = buildPsScript(select, { diskTemp: false })
   const diskTempScript = buildDiskTempScript(select)
   if (!script && !diskTempScript) return {}
+  let failed = false
   const run = async (command, timeout, label) => {
     if (!command) return ''
     try {
       const { stdout } = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout })
       return stdout
     } catch (error) {
+      failed = true
       console.warn(`[metrics] PowerShell ${label} 수집 실패: ${error.message}`)
       return ''
     }
@@ -143,5 +145,8 @@ export const collectWindowsMetrics = async ({ exec = execFileAsync, select } = {
     run(script, POWERSHELL_TIMEOUT_MS, '메트릭'),
     run(diskTempScript, DISK_TEMP_TIMEOUT_MS, '디스크 온도'),
   ])
-  return parseWindowsOutput(`${stdout}\n${diskTempStdout}`, select)
+  const metrics = parseWindowsOutput(`${stdout}\n${diskTempStdout}`, select)
+  const sel = normalizeSelect(select)
+  if (!failed && !metrics.disks && metrics.diskUsage === undefined && (sel.has('disk_usage') || sel.has('disk_temp'))) metrics.disks = []
+  return metrics
 }

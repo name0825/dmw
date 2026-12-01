@@ -435,12 +435,20 @@ export const handleWakeDevice = async (request: any, reply: any) => {
 
     // updated_at doubles as the wake timestamp that evaluateDeviceStatus counts
     // the three-minute WAKE_TIMEOUT window from.
-    await withTransaction(async (tx) => {
-      await tx.run(
-        'UPDATE devices SET status = ?, updated_at = ? WHERE id = ?',
-        [STATUS_WAKE_TIMEOUT, new Date().toISOString(), id]
+    // The send is awaited, so a heartbeat, unpair, re-pair or monitor pass may have
+    // landed since `device` was read. Every one of those writes bumps updated_at,
+    // so only write WAKE_TIMEOUT if the row is still exactly as it was read.
+    const moved = await withTransaction(async (tx) => {
+      const result = await tx.run(
+        'UPDATE devices SET status = ?, updated_at = ? WHERE id = ? AND agent_paired = 1 AND updated_at IS ? AND last_seen IS ?',
+        [STATUS_WAKE_TIMEOUT, new Date().toISOString(), device.id, device.updated_at, device.last_seen]
       )
+      return result.changes === 1
     })
+    if (!moved) {
+      reply.send({ message: 'Wake-on-LAN signal sent. Device state changed meanwhile, so status was left as is.', device: device.name })
+      return
+    }
     // The packet is already out and the status committed, so a broadcast failure
     // must not turn a successful wake into a 500 — the caller would retry a wake
     // that actually worked.

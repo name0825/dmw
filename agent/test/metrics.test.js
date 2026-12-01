@@ -93,6 +93,17 @@ test('windows collect passes the selection-specific script to PowerShell', async
   assert.equal(script.includes('Win32_OperatingSystem'), false)
 })
 
+test('windows disk temperature reports an empty list when measured but omits it when collection fails', async () => {
+  assert.deepEqual(await collectWindowsMetrics({ exec: async () => ({ stdout: '' }), select: ['disk_temp'] }), { disks: [] })
+  const warn = console.warn
+  console.warn = () => {}
+  try {
+    assert.deepEqual(await collectWindowsMetrics({ exec: async () => { throw new Error('timeout') }, select: ['disk_temp'] }), {})
+  } finally {
+    console.warn = warn
+  }
+})
+
 const DF_OUTPUT = [
   'Filesystem     1024-blocks      Used Available Capacity Mounted on',
   'tmpfs               800000       100    799900       1% /run',

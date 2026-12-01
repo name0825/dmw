@@ -3,6 +3,7 @@
  * Provides reusable utilities for agent-related operations
  */
 
+import { randomUUID } from 'node:crypto'
 import bcrypt from 'bcryptjs'
 
 import { getDb, withTransaction } from '../database/index.js'
@@ -104,17 +105,24 @@ const extractAgentVersion = (body: any): string | null => {
 const UPDATE_REPORT_STATES = ['installing', 'up_to_date', 'failed'] as const
 type UpdateReportState = (typeof UPDATE_REPORT_STATES)[number]
 const UPDATE_MESSAGE_MAX_LENGTH = 200
+const UPDATE_REQUEST_ID_MAX_LENGTH = 64
 
 /**
  * Extracts the optional updateReport from a heartbeat request body.
  * 형식이 잘못되었으면 거절하지 않고 null 로 무시한다.
+ * requestId 가 없으면 구버전 에이전트의 보고로 보고 현재 요청에 대한 응답으로 취급한다.
  * @param body - Request body
- * @returns Validated state and trimmed message, or null if missing/invalid
+ * @returns Validated state, trimmed message and request id, or null if missing/invalid
  */
-const extractUpdateReport = (body: any): { state: UpdateReportState; message: string | null } | null => {
+const extractUpdateReport = (body: any): { state: UpdateReportState; message: string | null; requestId: string | null } | null => {
   const raw = (body || {}).updateReport
   if (!raw || typeof raw !== 'object') return null
   if (!UPDATE_REPORT_STATES.includes(raw.state)) return null
+  let requestId: string | null = null
+  if (raw.requestId !== undefined) {
+    if (typeof raw.requestId !== 'string' || !raw.requestId || raw.requestId.length > UPDATE_REQUEST_ID_MAX_LENGTH) return null
+    requestId = raw.requestId
+  }
   let message: string | null = null
   if (raw.message !== undefined) {
     if (typeof raw.message !== 'string') return null
@@ -122,7 +130,7 @@ const extractUpdateReport = (body: any): { state: UpdateReportState; message: st
     if (trimmed.length > UPDATE_MESSAGE_MAX_LENGTH) return null
     message = trimmed || null
   }
-  return { state: raw.state, message }
+  return { state: raw.state, message, requestId }
 }
 
 /**
@@ -334,9 +342,9 @@ export const handleHeartbeat = async (request: any, reply: any) => {
     // overwritten to ONLINE in this same statement, so the WAKE_TIMEOUT
     // deadline logic in deviceStatus.ts (which only reads updated_at while
     // status is still WAKE_TIMEOUT) is unaffected.
-    let updateRequested = false
+    let updateRequest: { id: string | null } | null = null
     const heartbeatApplied = await withTransaction(async (tx) => {
-      const before = await tx.get('SELECT agent_version, update_state, update_message, update_state_at FROM devices WHERE id = ?', [deviceId])
+      const before = await tx.get('SELECT agent_version, update_state, update_message, update_state_at, update_request_id FROM devices WHERE id = ?', [deviceId])
       const result = await tx.run(
         'UPDATE devices SET last_seen = ?, status = ?, updated_at = ?, agent_version = COALESCE(?, agent_version) WHERE id = ? AND agent_paired = 1 AND agent_key_hash = ? AND agent_key_hint = ?',
         [now, STATUS_ONLINE, now, agentVersion, deviceId, device.agent_key_hash, agentKey.substring(0, API_KEY_HINT_LEN)]
@@ -351,7 +359,7 @@ export const handleHeartbeat = async (request: any, reply: any) => {
           "UPDATE devices SET update_state = 'updated', update_message = NULL, update_state_at = ? WHERE id = ? AND (update_state IN ('delivered', 'installing') OR (update_state = 'failed' AND update_message = ?))",
           [now, deviceId, AGENT_UPDATE_TIMEOUT_MESSAGE]
         )
-      } else if (updateInProgress && updateReport) {
+      } else if (updateInProgress && updateReport && (updateReport.requestId === null || updateReport.requestId === before?.update_request_id)) {
         await tx.run(
           "UPDATE devices SET update_state = ?, update_message = ?, update_state_at = ? WHERE id = ? AND update_state IN ('delivered', 'installing')",
           [updateReport.state, updateReport.message, now, deviceId]
@@ -362,11 +370,14 @@ export const handleHeartbeat = async (request: any, reply: any) => {
           [AGENT_UPDATE_TIMEOUT_MESSAGE, now, deviceId]
         )
       } else if (updateState === 'requested') {
+        const requestId = randomUUID()
         const delivered = await tx.run(
-          "UPDATE devices SET update_state = 'delivered', update_message = NULL, update_state_at = ? WHERE id = ? AND update_state = 'requested'",
-          [now, deviceId]
+          "UPDATE devices SET update_state = 'delivered', update_message = NULL, update_state_at = ?, update_request_id = ? WHERE id = ? AND update_state = 'requested'",
+          [now, requestId, deviceId]
         )
-        updateRequested = delivered.changes === 1
+        if (delivered.changes === 1) updateRequest = { id: requestId }
+      } else if (updateState === 'delivered') {
+        updateRequest = { id: before?.update_request_id ?? null }
       }
 
       const current = await tx.get('SELECT metric_selection FROM devices WHERE id = ?', [deviceId])
@@ -417,7 +428,9 @@ export const handleHeartbeat = async (request: any, reply: any) => {
       console.error('Error broadcasting state after heartbeat:', broadcastError)
     }
 
-    reply.send({ status: 'ok', collect: selection, ...(updateRequested ? { update: true } : {}) })
+    const pendingUpdate = updateRequest as { id: string | null } | null
+    const updateFields = pendingUpdate ? { update: true, ...(pendingUpdate.id ? { updateId: pendingUpdate.id } : {}) } : {}
+    reply.send({ status: 'ok', collect: selection, ...updateFields })
   } catch (error) {
     console.error('Error during agent heartbeat:', error)
     reply.code(500).send({ message: 'Internal server error during heartbeat' })

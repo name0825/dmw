@@ -109,6 +109,7 @@ export const sanitizeExtraMetrics = (body: any): ExtraMetrics => {
   if (memoryClock !== undefined) result.memoryClock = memoryClock
   const disks = sanitizeDisks(source.disks)
   if (disks && disks.length > 0) result.disks = disks
+  else if (Array.isArray(source.disks) && source.disks.length === 0) result.disks = []
   return result
 }
 
@@ -122,7 +123,9 @@ export const applySelection = <T extends HeartbeatMetrics>(metrics: T, selection
   if (!selected.has('memory_temp')) delete result.memoryTemp
   if (!selected.has('cpu_clock')) delete result.cpuClock
   if (!selected.has('memory_clock')) delete result.memoryClock
-  if (result.disks) {
+  if (result.disks?.length === 0) {
+    if (!selected.has('disk_usage') && !selected.has('disk_temp')) delete result.disks
+  } else if (result.disks) {
     const keepUsage = selected.has('disk_usage')
     const keepTemp = selected.has('disk_temp')
     const disks = result.disks

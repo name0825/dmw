@@ -79,6 +79,61 @@ test('waking a paired device sends the WOL packet and moves it to WAKE_TIMEOUT',
   }
 })
 
+test('a heartbeat landing while the WOL packet is being sent is not overwritten with WAKE_TIMEOUT', async () => {
+  const app = buildApp()
+  try {
+    const db = getDb()
+    const inserted = await db.run(
+      'INSERT INTO devices (name, mac_address, ip_address, agent_paired, status, updated_at) VALUES (?, ?, ?, 1, ?, ?)',
+      ['Racing Device', 'AA:BB:CC:DD:EE:12', '127.0.0.63', 'OFFLINE', '2020-01-01T00:00:00.000Z'],
+    )
+
+    const pending = app.inject({
+      method: 'POST',
+      url: `/devices/${inserted.lastID}/wake`,
+      headers: await adminAuthHeader(),
+    })
+    // The send takes a few hundred ms; land a heartbeat-style write in the middle.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const now = new Date().toISOString()
+    await db.run('UPDATE devices SET status = ?, last_seen = ?, updated_at = ? WHERE id = ?', ['ONLINE', now, now, inserted.lastID])
+
+    const response = await pending
+    assert.equal(response.statusCode, 200)
+    const row = await db.get('SELECT status, updated_at FROM devices WHERE id = ?', [inserted.lastID])
+    assert.equal(row.status, 'ONLINE')
+    assert.equal(row.updated_at, now)
+  } finally {
+    await app.close()
+  }
+})
+
+test('an unpair landing while the WOL packet is being sent is not overwritten with WAKE_TIMEOUT', async () => {
+  const app = buildApp()
+  try {
+    const db = getDb()
+    const inserted = await db.run(
+      'INSERT INTO devices (name, mac_address, ip_address, agent_paired, status) VALUES (?, ?, ?, 1, ?)',
+      ['Unpairing Device', 'AA:BB:CC:DD:EE:13', '127.0.0.64', 'OFFLINE'],
+    )
+
+    const pending = app.inject({
+      method: 'POST',
+      url: `/devices/${inserted.lastID}/wake`,
+      headers: await adminAuthHeader(),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await db.run('UPDATE devices SET agent_paired = 0, status = ? WHERE id = ?', ['NOT_PAIRED', inserted.lastID])
+
+    const response = await pending
+    assert.equal(response.statusCode, 200)
+    const row = await db.get('SELECT status FROM devices WHERE id = ?', [inserted.lastID])
+    assert.equal(row.status, 'NOT_PAIRED')
+  } finally {
+    await app.close()
+  }
+})
+
 test('waking an unpaired device sends the WOL packet but leaves status untouched and reports agentPaired: false', async () => {
   const app = buildApp()
   try {

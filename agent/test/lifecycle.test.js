@@ -202,7 +202,7 @@ test('launcher rolls back a pending version that keeps crashing and blocks it fr
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'rollback.json'), 'utf8')), { version: '1.1.0' })
 
     const fetchImpl = async () => response(JSON.stringify({ tag_name: 'v1.1.0', assets: [] }))
-    assert.equal(await checkForUpdate({ fetchImpl, version: '1.0.0' }), false)
+    assert.equal(await checkForUpdate({ fetchImpl, version: '1.0.0' }), 'blocked_by_rollback')
   })
 })
 
@@ -233,7 +233,7 @@ test('checkForUpdate skips a version recorded in rollback.json', async () => {
     fs.writeFileSync(path.join(state, 'active.json'), JSON.stringify({ version: '1.0.0' }))
     fs.writeFileSync(path.join(state, 'rollback.json'), JSON.stringify({ version: '1.1.0' }))
     const fetchImpl = async () => response(JSON.stringify({ tag_name: 'v1.1.0', assets: [] }))
-    assert.equal(await checkForUpdate({ fetchImpl, version: '1.0.0' }), false)
+    assert.equal(await checkForUpdate({ fetchImpl, version: '1.0.0' }), 'blocked_by_rollback')
     assert.equal(fs.existsSync(path.join(state, 'versions')), false)
   })
 })
@@ -337,7 +337,7 @@ test('verified newer release becomes active only after its entry point starts', 
       return response(`${checksum}  dmw-agent-1.1.0.json\n`)
     }
 
-    assert.equal(await checkForUpdate({ fetchImpl, version: '1.0.0' }), true)
+    assert.equal(await checkForUpdate({ fetchImpl, version: '1.0.0' }), 'installed')
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'active.json'), 'utf8')), { version: '1.1.0', pending: true })
     assert.equal(fs.readFileSync(path.join(state, 'versions', '1.1.0', 'src', 'index.js'), 'utf8'), files['src/index.js'])
   })
@@ -364,7 +364,7 @@ test('validated existing release is recovered as active without overwriting it',
       return response(checksum)
     }
 
-    assert.equal(await checkForUpdate({ fetchImpl, version: '1.0.0' }), true)
+    assert.equal(await checkForUpdate({ fetchImpl, version: '1.0.0' }), 'installed')
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'active.json'), 'utf8')), { version: '1.1.0', pending: true, previous: '1.0.0' })
     assert.equal(fs.readFileSync(path.join(destination, 'src', 'index.js'), 'utf8'), files['src/index.js'])
   })
@@ -392,7 +392,7 @@ test('a stale versions/<next> directory with mismatched contents is replaced and
       return response(checksum)
     }
 
-    assert.equal(await checkForUpdate({ fetchImpl, version: '1.0.0' }), true)
+    assert.equal(await checkForUpdate({ fetchImpl, version: '1.0.0' }), 'installed')
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'active.json'), 'utf8')), { version: '1.1.0', pending: true, previous: '1.0.0' })
     assert.equal(fs.readFileSync(path.join(destination, 'src', 'index.js'), 'utf8'), files['src/index.js'])
   })

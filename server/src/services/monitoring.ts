@@ -3,7 +3,7 @@ import { evaluateAlerts, evaluateOfflineAlert, type DeviceAlert } from '../alert
 import { notifyAlerts, saveAlertsToDb } from './notifications.js'
 import { broadcastState } from './ws.js'
 import { evaluateDeviceStatus } from '../deviceStatus.js'
-import { ALERT_COOLDOWN_MS, ALERT_RETENTION_MS, STATUS_ONLINE, STATUS_OFFLINE, STATUS_WAKE_TIMEOUT } from '../config/constants.js'
+import { AGENT_UPDATE_STALE_MS, AGENT_UPDATE_TIMEOUT_MESSAGE, ALERT_COOLDOWN_MS, ALERT_RETENTION_MS, STATUS_ONLINE, STATUS_OFFLINE, STATUS_WAKE_TIMEOUT } from '../config/constants.js'
 
 // Store timestamps of last sent alerts to prevent spamming.
 // 프로세스 메모리에만 저장되므로 서버 재시작 시 초기화됨.
@@ -90,13 +90,24 @@ const updateDeviceStatuses = async (tx: any, now: Date = new Date()) => {
   return transitions
 }
 
+const expireStaleUpdates = async (tx: any, now: Date = new Date()) => {
+  const cutoff = new Date(now.getTime() - AGENT_UPDATE_STALE_MS).toISOString()
+  await tx.run(
+    "UPDATE devices SET update_state = 'failed', update_message = ?, update_state_at = ? WHERE update_state IN ('delivered', 'installing') AND (update_state_at IS NULL OR update_state_at <= ?)",
+    [AGENT_UPDATE_TIMEOUT_MESSAGE, now.toISOString(), cutoff],
+  )
+}
+
 /**
  * 기기 상태 업데이트 및 오프라인 상태 관리.
  * 백그라운드에서 주기적으로 실행되며, last_seen 와 updated_at 를 기반으로
  * 기기 상태를 평가하고 DB 에 갱신함.
  */
 export const updateOfflineStates = async () => {
-  const transitions = await withTransaction((tx) => updateDeviceStatuses(tx))
+  const transitions = await withTransaction(async (tx) => {
+    await expireStaleUpdates(tx)
+    return updateDeviceStatuses(tx)
+  })
   const offlineAlerts = applyAlertCooldown(transitions.flatMap(({ device, previousStatus }) =>
     evaluateOfflineAlert(device, previousStatus),
   ))
