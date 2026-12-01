@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs'
 import crypto from 'crypto'
-import { ADMIN_EMAIL, ADMIN_PASSWORD, COOKIE_SECURE } from '../config.js'
+import { ADMIN_EMAIL, ADMIN_PASSWORD, COOKIE_SECURE, PLACEHOLDER_ADMIN_PASSWORDS, isProductionLike } from '../config.js'
 import { getDb, withTransaction } from './index.js'
 
 /**
@@ -204,13 +204,77 @@ export const pruneExpiredRefreshTokens = async (): Promise<number> => {
   return result?.changes ?? 0
 }
 
+/** 개발 환경 기본값으로 알려진 관리자 비밀번호. 운영 DB 에 남아 있으면 안 된다. */
+const KNOWN_DEV_ADMIN_PASSWORDS = PLACEHOLDER_ADMIN_PASSWORDS
+
+/** 운영에서 설정된 ADMIN_PASSWORD 로 인정하는 최소 길이 (config.ts 의 검증과 동일). */
+const MIN_PRODUCTION_ADMIN_PASSWORD_LENGTH = 12
+
+/**
+ * 운영에서, 저장된 관리자 해시가 개발 기본 비밀번호와 일치하면 그 계정을 구제한다.
+ * 개발 DB 를 운영으로 옮기면 시딩이 건너뛰어져 기본 비밀번호가 그대로 유효하기 때문이다.
+ * 강한 ADMIN_PASSWORD 가 설정돼 있으면 해시를 그 값으로 교체하고(경고 로그, 기존 세션 무효화),
+ * 그렇지 않으면 기동을 거부한다.
+ * @param db - SQLite DB 연결
+ * @param options.production - 운영 여부 (false 면 아무것도 하지 않음)
+ * @param options.adminPassword - 환경에서 설정된 관리자 비밀번호
+ */
+export const replaceDevDefaultAdminPasswords = async (
+  db: any,
+  options: { production: boolean; adminPassword: string },
+): Promise<void> => {
+  if (!options.production) return
+
+  const admins: { id: number; email: string; password_hash: string }[] = await db.all(
+    'SELECT id, email, password_hash FROM users WHERE role = ?',
+    ['admin'],
+  )
+  const exposed: typeof admins = []
+  for (const admin of admins) {
+    for (const known of KNOWN_DEV_ADMIN_PASSWORDS) {
+      if (await bcrypt.compare(known, admin.password_hash)) {
+        exposed.push(admin)
+        break
+      }
+    }
+  }
+  if (exposed.length === 0) return
+
+  const configured = options.adminPassword.trim()
+  if (
+    configured.length < MIN_PRODUCTION_ADMIN_PASSWORD_LENGTH ||
+    KNOWN_DEV_ADMIN_PASSWORDS.includes(configured)
+  ) {
+    throw new Error(
+      'Stored admin account still uses a known default password. Set a strong ADMIN_PASSWORD (12+ characters) to rotate it on startup.',
+    )
+  }
+
+  const newHash = await bcrypt.hash(options.adminPassword, 10)
+  for (const admin of exposed) {
+    await withTransaction(async (tx) => {
+      await tx.run(
+        'UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?',
+        [newHash, admin.id],
+      )
+      await tx.run('UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?', [admin.id])
+    })
+    console.warn(
+      `Admin account ${admin.email} was using a known default password; it has been replaced with the configured ADMIN_PASSWORD.`,
+    )
+  }
+}
+
 /**
  * 관리자가 존재하는지 확인하고 없으면 생성함.
  * @param db - SQLite DB 연결
  */
 export const ensureAdmin = async (db: any) => {
   const exists = await db.get('SELECT 1 FROM users WHERE role = ?', ['admin'])
-  if (exists) return
+  if (exists) {
+    await replaceDevDefaultAdminPasswords(db, { production: isProductionLike(), adminPassword: ADMIN_PASSWORD })
+    return
+  }
 
   // 자격 증명은 환경 변수에서 읽는다. 하드코딩하면 운영에서 ADMIN_PASSWORD 를
   // 바꿔도 계정이 그대로 남아 사실상 공개 계정이 된다.

@@ -32,7 +32,8 @@ export const initDb = async (db: Database): Promise<void> => {
       metric_selection TEXT,
       update_state TEXT,
       update_message TEXT,
-      update_state_at TEXT
+      update_state_at TEXT,
+      update_request_id TEXT
     );
 
     CREATE TABLE IF NOT EXISTS pairing_codes (
@@ -189,7 +190,7 @@ const migrateSchema = async (db: Database): Promise<void> => {
   if (!deviceColumns.some((column) => column.name === 'metric_selection')) {
     await db.exec('ALTER TABLE devices ADD COLUMN metric_selection TEXT')
   }
-  for (const column of ['update_state', 'update_message', 'update_state_at']) {
+  for (const column of ['update_state', 'update_message', 'update_state_at', 'update_request_id']) {
     if (!deviceColumns.some((existing) => existing.name === column)) {
       await db.exec(`ALTER TABLE devices ADD COLUMN ${column} TEXT`)
     }

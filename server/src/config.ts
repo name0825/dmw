@@ -129,7 +129,7 @@ export const WOL_BROADCAST_ADDRESS = process.env.WOL_BROADCAST_ADDRESS || ''
 const PLACEHOLDER_JWT_SECRETS = ['dev-secret', 'change-me-in-production', 'replace-with-long-random-secret']
 
 /** ADMIN_PASSWORD placeholder values used in server/.env.example and server/.env.production.example. */
-const PLACEHOLDER_ADMIN_PASSWORDS = ['admin123', 'replace-with-strong-password']
+export const PLACEHOLDER_ADMIN_PASSWORDS = ['admin123', 'replace-with-strong-password']
 
 /** Minimum acceptable JWT_SECRET length in production. */
 const MIN_JWT_SECRET_LENGTH = 32

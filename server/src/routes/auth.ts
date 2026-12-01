@@ -53,7 +53,11 @@ const setRefreshCookie = (reply: any, token: string) => {
   reply.setCookie('refreshToken', token, REFRESH_COOKIE_OPTIONS)
 }
 
-const DUMMY_PASSWORD_HASH = bcrypt.hashSync('dmw-dummy-password', 10)
+/** 로그인 입력의 바이트 상한. 스로틀러가 이메일을 키로 메모리에 보관하므로 그 전에 거른다. */
+const LOGIN_EMAIL_MAX_BYTES = 254
+const LOGIN_PASSWORD_MAX_BYTES = 1024
+
+const DUMMY_PASSWORD_HASH =bcrypt.hashSync('dmw-dummy-password', 10)
 
 /**
  * Login request handler
@@ -66,6 +70,10 @@ export const handleLogin = async (request: any, reply: any) => {
   const { email, password } = (request.body || {}) as { email?: unknown; password?: unknown }
   if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
     reply.code(400).send({ message: 'Email and password are required' })
+    return
+  }
+  if (Buffer.byteLength(email, 'utf8') > LOGIN_EMAIL_MAX_BYTES || Buffer.byteLength(password, 'utf8') > LOGIN_PASSWORD_MAX_BYTES) {
+    reply.code(400).send({ message: 'Email or password is too long' })
     return
   }
 

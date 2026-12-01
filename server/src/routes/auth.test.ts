@@ -553,3 +553,23 @@ test('refresh and logout ignore a non-string body refreshToken instead of throwi
   await handleRefresh({ cookies: { refreshToken }, body: { refreshToken: 123 } }, fallbackReply)
   assert.equal(fallbackReply.status, 200)
 })
+
+test('login rejects oversized email or password with 400 before any throttle state is recorded', async () => {
+  const { ACCOUNT_LOCK_THRESHOLD, resetPasswordThrottles } = await import('../auth.js')
+  resetPasswordThrottles()
+  try {
+    const longEmail = `${'a'.repeat(255)}@dmw.local`
+    const multibyteEmail = `${'가'.repeat(90)}@dmw.local`
+    const longPassword = 'p'.repeat(1025)
+    for (let attempt = 0; attempt < ACCOUNT_LOCK_THRESHOLD + 2; attempt += 1) {
+      assert.equal((await loginFrom('10.0.1.1', longEmail, 'x')).r.status, 400)
+      assert.equal((await loginFrom('10.0.1.1', multibyteEmail, 'x')).r.status, 400)
+      assert.equal((await loginFrom('10.0.1.1', ADMIN_EMAIL, longPassword)).r.status, 400)
+    }
+    const ok = await loginFrom('10.0.1.1', ADMIN_EMAIL, ADMIN_PASSWORD)
+    assert.equal(ok.r.status, 200)
+    assert.ok((ok.result as any)?.accessToken)
+  } finally {
+    resetPasswordThrottles()
+  }
+})

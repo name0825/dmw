@@ -58,7 +58,7 @@ await initPool()
 await registerRoutes(app)
 
 await app.listen({ port: PORT, host: BIND_HOST })
-setupWebSocket()
+await setupWebSocket()
 console.log(`DMW server listening on http://localhost:${PORT}`)
 
 let isShuttingDown = false
