@@ -31,7 +31,7 @@ const readDmwConfig = (): Record<string, string> => {
 }
 
 const dmwConf = readDmwConfig()
-const serverPort = Number(process.env.SERVER_PORT || dmwConf.SERVER_PORT || 3001)
+const serverPort = Number(process.env.PORT || process.env.SERVER_PORT || dmwConf.SERVER_PORT || 3001)
 const wsPort = Number(process.env.WS_PORT || dmwConf.WS_PORT || serverPort + 1)
 const devPort = Number(process.env.WEB_DEV_PORT || dmwConf.WEB_DEV_PORT || 5173)
 const previewPort = Number(process.env.WEB_PREVIEW_PORT || dmwConf.WEB_PREVIEW_PORT || 4173)

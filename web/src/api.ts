@@ -29,7 +29,48 @@ export const requestJson = async (url: string, init: RequestInit = {}) => {
   return { res, data }
 }
 
+let sessionEpoch = 0
 let refreshPromise: Promise<string | null> | null = null
+let refreshEpoch = -1
+
+const sessionChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('dmw-session')
+if (sessionChannel) {
+  sessionChannel.onmessage = () => {
+    sessionEpoch += 1
+  }
+}
+
+export const getSessionEpoch = () => sessionEpoch
+
+/**
+ * Invalidate every request and refresh started under the previous session.
+ * Call on login and logout/session clear.
+ */
+export const bumpSessionEpoch = () => {
+  sessionEpoch += 1
+}
+
+/**
+ * Tell other tabs sharing the refresh cookie that the session changed (login/logout)
+ * so their in-flight requests stop retrying under the new session.
+ */
+export const notifySessionChange = () => {
+  sessionChannel?.postMessage('changed')
+}
+
+/**
+ * Read the account identity claim from an access token without verifying it
+ * (the server verifies; this only detects that the refresh cookie now belongs to someone else).
+ */
+export const tokenIdentity = (token: string): string | null => {
+  try {
+    const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+    const email = JSON.parse(atob(payload)).email
+    return typeof email === 'string' ? email : null
+  } catch {
+    return null
+  }
+}
 
 /**
  * Execute an authenticated JSON fetch, retrying once after a refresh when the
@@ -38,6 +79,7 @@ let refreshPromise: Promise<string | null> | null = null
  * @param {RequestInit} init - Fetch options (Authorization header is added automatically).
  * @param {string} token - Current access token.
  * @param {() => Promise<string | null>} refresh - Refreshes the session, returning the new token or null.
+ * @param {() => void} onIdentityChange - Called instead of replaying when the refreshed token belongs to a different account.
  * @returns {{ res: Response; data: any }} Response and parsed JSON payload from the final attempt.
  */
 export const authorizedRequest = async (
@@ -45,23 +87,34 @@ export const authorizedRequest = async (
   init: RequestInit,
   token: string,
   refresh: () => Promise<string | null>,
+  onIdentityChange: () => void = () => {},
 ) => {
   const attempt = (authToken: string) => requestJson(url, {
     ...init,
     headers: { ...init.headers, Authorization: `Bearer ${authToken}` },
   })
 
+  const startEpoch = sessionEpoch
   const first = await attempt(token)
   if (first.res.status !== 401) return first
+  if (sessionEpoch !== startEpoch) return first
 
-  if (!refreshPromise) {
-    refreshPromise = refresh().finally(() => {
-      refreshPromise = null
+  if (!refreshPromise || refreshEpoch !== startEpoch) {
+    const promise: Promise<string | null> = refresh().finally(() => {
+      if (refreshPromise === promise) refreshPromise = null
     })
+    refreshPromise = promise
+    refreshEpoch = startEpoch
   }
 
   const newToken = await refreshPromise
-  if (!newToken) return first
+  if (!newToken || sessionEpoch !== startEpoch) return first
+
+  const originalIdentity = tokenIdentity(token)
+  if (!originalIdentity || originalIdentity !== tokenIdentity(newToken)) {
+    onIdentityChange()
+    return first
+  }
 
   return attempt(newToken)
 }

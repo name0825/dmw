@@ -18,6 +18,8 @@ const isValidMac = (value: string) => MAC_RE.test(value.trim())
  */
 const isValidIp = (value: string) => IPV4_RE.test(value.trim())
 
+const ALERT_REFRESH_MIN_INTERVAL_MS = 15000
+
 export const useDevices = (
   apiBase: string,
   token: string,
@@ -26,9 +28,20 @@ export const useDevices = (
 ) => {
   const [devices, setDevicesState] = useState<Device[]>([])
   const socketUpdateRef = useRef(0)
+  const alertTimerRef = useRef<number | null>(null)
+  const alertRefreshedAtRef = useRef(0)
+  const refreshAlertsRef = useRef<() => Promise<void>>(async () => {})
   const setDevices = (next: Device[]) => {
     socketUpdateRef.current += 1
     setDevicesState(next)
+
+    if (alertTimerRef.current !== null) return
+    const wait = Math.max(0, ALERT_REFRESH_MIN_INTERVAL_MS - (Date.now() - alertRefreshedAtRef.current))
+    alertTimerRef.current = window.setTimeout(() => {
+      alertTimerRef.current = null
+      alertRefreshedAtRef.current = Date.now()
+      refreshAlertsRef.current().catch(() => {})
+    }, wait)
   }
   const [form, setForm] = useState<DeviceForm>({ name: '', mac_address: '', ip_address: '' })
   const [editingId, setEditingId] = useState<number | null>(null)
@@ -40,13 +53,38 @@ export const useDevices = (
   const pendingIdsRef = useRef<Set<number>>(new Set())
   const [pendingIds, setPendingIds] = useState<Set<number>>(new Set())
 
+  const clearAlertTimer = () => {
+    if (alertTimerRef.current !== null) window.clearTimeout(alertTimerRef.current)
+    alertTimerRef.current = null
+  }
+
+  useEffect(() => clearAlertTimer, [])
+
   const resetDevices = () => {
+    clearAlertTimer()
     sessionRef.current += 1
     setDevicesState([])
     setAlerts([])
     setHistoryByDevice({})
     setEditingId(null)
   }
+
+  /**
+   * Refetch alert summaries only. Throws on network errors; callers decide how to report.
+   */
+  const refreshAlerts = async () => {
+    if (!token) return
+
+    const session = sessionRef.current
+    const alertResult = await authedRequest(`${apiBase}/alerts`)
+
+    if (session !== sessionRef.current) return
+
+    if (alertResult.res.ok) {
+      setAlerts(normalizeAlerts(alertResult.data?.alerts ?? []))
+    }
+  }
+  refreshAlertsRef.current = refreshAlerts
 
   /**
    * Load device metadata and alert summaries for the current user.
@@ -71,13 +109,8 @@ export const useDevices = (
         setDevicesState(normalizeDevices(data?.devices ?? []))
       }
 
-      const alertResult = await authedRequest(`${apiBase}/alerts`)
-
-      if (session !== sessionRef.current) return
-
-      if (alertResult.res.ok) {
-        setAlerts(normalizeAlerts(alertResult.data?.alerts ?? []))
-      }
+      alertRefreshedAtRef.current = Date.now()
+      await refreshAlerts()
     } catch {
       if (session !== sessionRef.current) return
       setMessage('네트워크 오류로 요청에 실패했습니다.')

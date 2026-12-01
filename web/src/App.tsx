@@ -411,16 +411,27 @@ export default function App() {
     const padding = 8
     const max = 100
 
-    const points = values.map((entry, index) => {
-      const value = Number(entry[metric] ?? 0)
+    const segments: string[][] = [[]]
+    values.forEach((entry, index) => {
+      const raw = entry[metric]
+      if (!hasValue(raw)) {
+        if (segments[segments.length - 1].length) segments.push([])
+        return
+      }
       const x = padding + (index * (width - padding * 2)) / Math.max(values.length - 1, 1)
-      const y = height - padding - (value / max) * (height - padding * 2)
-      return `${x},${y}`
-    }).join(' ')
+      const y = height - padding - (raw / max) * (height - padding * 2)
+      segments[segments.length - 1].push(`${x},${y}`)
+    })
 
     return (
       <svg className="trend-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${metric} trend`}>
-        <polyline points={points} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        {segments.filter((segment) => segment.length).map((segment, index) => (
+          segment.length === 1 ? (
+            <circle key={index} cx={segment[0].split(',')[0]} cy={segment[0].split(',')[1]} r="2" fill="currentColor" />
+          ) : (
+            <polyline key={index} points={segment.join(' ')} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          )
+        ))}
       </svg>
     )
   }
@@ -685,9 +696,9 @@ export default function App() {
                         {historyByDevice[device.id].slice(0, 5).map((entry) => (
                           <div key={`${device.id}-${entry.timestamp}`} className="history-item">
                             <span>{new Date(entry.timestamp).toLocaleTimeString()}</span>
-                            {isSelected(device, 'cpu_usage') && <small>CPU {entry.cpu_usage ?? 0}%</small>}
-                            {isSelected(device, 'memory_usage') && <small>MEM {entry.memory_usage ?? 0}%</small>}
-                            {isSelected(device, 'disk_usage') && <small>DISK {entry.disk_usage ?? 0}%</small>}
+                            {isSelected(device, 'cpu_usage') && <small>CPU {hasValue(entry.cpu_usage) ? `${entry.cpu_usage}%` : '미수집'}</small>}
+                            {isSelected(device, 'memory_usage') && <small>MEM {hasValue(entry.memory_usage) ? `${entry.memory_usage}%` : '미수집'}</small>}
+                            {isSelected(device, 'disk_usage') && <small>DISK {hasValue(entry.disk_usage) ? `${entry.disk_usage}%` : '미수집'}</small>}
                           </div>
                         ))}
                       </div>

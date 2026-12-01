@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { authorizedRequest, requestJson } from '../api'
+import { authorizedRequest, bumpSessionEpoch, getSessionEpoch, notifySessionChange, requestJson } from '../api'
 
 /**
  * Outcome of a session refresh attempt, distinguishing an auth failure
@@ -28,6 +28,7 @@ export const useAuth = (
   onSessionClearedRef.current = onSessionCleared
 
   const clearSession = useCallback(() => {
+    bumpSessionEpoch()
     setToken('')
     onSessionClearedRef.current()
   }, [])
@@ -41,6 +42,7 @@ export const useAuth = (
   const refreshSession = useCallback(async (): Promise<RefreshResult> => {
     let res: Response
     let data: any
+    const startEpoch = getSessionEpoch()
 
     try {
       ;({ res, data } = await requestJson(`${apiBase}/auth/refresh`, {
@@ -50,6 +52,8 @@ export const useAuth = (
     } catch {
       return { status: 'network-error' }
     }
+
+    if (getSessionEpoch() !== startEpoch) return { status: 'network-error' }
 
     if (res.status === 401 || res.status === 403) return { status: 'auth-failed' }
 
@@ -74,6 +78,9 @@ export const useAuth = (
         setMessage('세션이 만료되었습니다. 다시 로그인해 주세요.')
       }
       return null
+    }, () => {
+      clearSession()
+      setMessage('다른 계정으로 세션이 변경되었습니다. 다시 로그인해 주세요.')
     })
   ), [token, refreshSession, clearSession, setMessage])
 
@@ -98,6 +105,8 @@ export const useAuth = (
         return
       }
 
+      bumpSessionEpoch()
+      notifySessionChange()
       setToken(data.accessToken)
       setMessage('로그인 성공')
     } catch {
@@ -112,6 +121,8 @@ export const useAuth = (
    * Clear local session data and revoke the refresh token on the server when possible.
    */
   const logoutUser = async () => {
+    bumpSessionEpoch()
+    notifySessionChange()
     try {
       await requestJson(`${apiBase}/auth/logout`, {
         method: 'POST',
