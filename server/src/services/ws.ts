@@ -79,7 +79,7 @@ export const broadcastState = async () => {
  * Starts the WebSocket server on WS_PORT.
  * 이 서버는 Fastify 와 포트를 공유하지 않는 독립 리스너이므로 app 인스턴스가 필요 없다.
  */
-export const setupWebSocket = () => {
+export const setupWebSocket = (): Promise<void> => {
   // Initialize WebSocket server
   const server = new WebSocketServer({
     port: WS_PORT,
@@ -109,13 +109,31 @@ export const setupWebSocket = () => {
   });
   wss = server;
 
-  server.on('error', (err: Error) => console.error('[WebSocket] Server error:', err))
-
   server.on('connection', (ws: any) => {
     console.log('[WebSocket] Client connected')
     ws.on('error', (err: Error) => console.error('[WebSocket] Error:', err))
   })
+
+  // 바인드 성공 여부를 호출자가 알 수 있도록 listening 이 확정될 때까지 기다린다.
+  // 바인드 실패(EADDRINUSE 등)는 reject 하고, 그 인스턴스는 준비 상태로 취급하지 않는다.
+  return new Promise<void>((resolve, reject) => {
+    let listening = false
+    server.on('listening', () => {
+      listening = true
+      resolve()
+    })
+    server.on('error', (err: Error) => {
+      console.error('[WebSocket] Server error:', err)
+      if (!listening) {
+        if (wss === server) wss = undefined
+        reject(err)
+      }
+    })
+  })
 }
+
+/** WS 서버가 실제로 바인드되어 연결을 받을 수 있는 상태인지 반환한다. */
+export const isWebSocketListening = (): boolean => wss !== undefined && wss.address() !== null
 
 /**
  * Terminates open client connections and closes the WebSocket server listener.

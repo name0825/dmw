@@ -8,6 +8,7 @@ import { pruneExpiredPairingCodes } from './services/pairing.js'
 import { monitorAlerts, updateOfflineStates } from './services/monitoring.js'
 import { pruneExpiredRefreshTokens } from './database/auth.js'
 import { MONITOR_INTERVAL_MS } from './config/constants.js'
+import { isWebSocketListening } from './services/ws.js'
 
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000
 
@@ -43,7 +44,13 @@ export const stopScheduler = () => {
  * @param {any} app - Fastify app 인스턴스
  */
 export const registerRoutes = async (app: any) => {
-  app.get('/health', async () => ({ status: 'ok' }))
+  app.get('/health', async (_request: any, reply: any) => {
+    if (!isWebSocketListening()) {
+      reply.code(503)
+      return { status: 'unavailable', websocket: 'not listening' }
+    }
+    return { status: 'ok' }
+  })
 
   registerAuthRoutes(app)
   registerDeviceRoutes(app)
