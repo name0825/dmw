@@ -5,7 +5,7 @@ type DeviceStatusInput = {
 }
 
 const MS_PER_SECOND = 1000
-const OFFLINE_AFTER_MS = 30 * MS_PER_SECOND
+const OFFLINE_AFTER_MS = 60 * MS_PER_SECOND
 const WAKE_TIMEOUT_AFTER_MS = 3 * 60 * MS_PER_SECOND
 
 // new Date('').getTime() and new Date('garbage').getTime() are both NaN, so any

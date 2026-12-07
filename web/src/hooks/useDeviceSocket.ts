@@ -26,7 +26,10 @@ export const useDeviceSocket = (
     let attempt = refreshCountRef.current
     let quickFailCount = 0
     let connectStartedAt = 0
+    let watchdogTimer: number | null = null
 
+    // 서버는 10초마다 브로드캐스트하므로, 이 시간 동안 메시지가 없으면 반쯤 죽은 연결로 보고 닫는다.
+    const SILENCE_LIMIT_MS = 30000
     const BASE_BACKOFF_MS = 1500
     const MAX_BACKOFF_MS = 30000
     // 연결 시도 직후(1초 이내) 닫히는 패턴이 반복되면 핸드셰이크 인증 실패(401)로 간주한다.
@@ -43,18 +46,31 @@ export const useDeviceSocket = (
       reconnectTimer = window.setTimeout(connect, delay)
     }
 
+    const clearWatchdog = () => {
+      if (watchdogTimer) window.clearTimeout(watchdogTimer)
+      watchdogTimer = null
+    }
+
     const connect = () => {
       connectStartedAt = Date.now()
       // 토큰을 서브프로토콜로 전달해 URL/히스토리/프록시 로그 노출을 차단한다.
-      socket = new WebSocket(wsBase, [token])
+      const current = new WebSocket(wsBase, [token])
+      socket = current
 
-      socket.onopen = () => {
+      const armWatchdog = () => {
+        clearWatchdog()
+        watchdogTimer = window.setTimeout(() => current.close(), SILENCE_LIMIT_MS)
+      }
+
+      current.onopen = () => {
         attempt = 0
         quickFailCount = 0
         refreshCountRef.current = 0
+        armWatchdog()
       }
 
-      socket.onmessage = (event) => {
+      current.onmessage = (event) => {
+        armWatchdog()
         try {
           const payload = JSON.parse(event.data)
           if (payload.type === 'devices-updated' && Array.isArray(payload.devices)) {
@@ -65,7 +81,8 @@ export const useDeviceSocket = (
         }
       }
 
-      socket.onclose = async () => {
+      current.onclose = async () => {
+        clearWatchdog()
         if (cancelled) return
 
         quickFailCount = Date.now() - connectStartedAt < QUICK_FAIL_MS ? quickFailCount + 1 : 0
@@ -102,6 +119,7 @@ export const useDeviceSocket = (
     else connect()
     return () => {
       cancelled = true
+      clearWatchdog()
       if (socket) socket.close()
       if (reconnectTimer) window.clearTimeout(reconnectTimer)
     }

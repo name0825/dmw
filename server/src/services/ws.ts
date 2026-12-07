@@ -10,6 +10,35 @@ import { serializeDeviceRow } from '../metricSelection.js'
  */
 
 let wss: WebSocketServer | undefined;
+let heartbeatTimer: NodeJS.Timeout | undefined;
+
+const HEARTBEAT_INTERVAL_MS = 30_000
+
+const aliveClients = new WeakSet<object>()
+
+/**
+ * 주기적으로 ping 을 보내고, 직전 주기 이후 pong 이 없던 클라이언트를 terminate 한다.
+ * 반환된 타이머는 호출자가 clearInterval 로 정리해야 한다.
+ */
+export const startHeartbeat = (server: WebSocketServer, intervalMs: number = HEARTBEAT_INTERVAL_MS): NodeJS.Timeout => {
+  const timer = setInterval(() => {
+    for (const client of server.clients) {
+      if (!aliveClients.has(client)) {
+        client.terminate()
+        continue
+      }
+      aliveClients.delete(client)
+      client.ping()
+    }
+  }, intervalMs)
+  timer.unref()
+  return timer
+}
+
+export const trackHeartbeat = (client: WebSocket) => {
+  aliveClients.add(client)
+  client.on('pong', () => aliveClients.add(client))
+}
 
 type WebSocketClient = {
   protocol: string
@@ -111,8 +140,13 @@ export const setupWebSocket = (): Promise<void> => {
 
   server.on('connection', (ws: any) => {
     console.log('[WebSocket] Client connected')
+    trackHeartbeat(ws)
     ws.on('error', (err: Error) => console.error('[WebSocket] Error:', err))
   })
+
+  const heartbeat = startHeartbeat(server)
+  heartbeatTimer = heartbeat
+  server.on('close', () => clearInterval(heartbeat))
 
   // 바인드 성공 여부를 호출자가 알 수 있도록 listening 이 확정될 때까지 기다린다.
   // 바인드 실패(EADDRINUSE 등)는 reject 하고, 그 인스턴스는 준비 상태로 취급하지 않는다.
@@ -125,6 +159,7 @@ export const setupWebSocket = (): Promise<void> => {
     server.on('error', (err: Error) => {
       console.error('[WebSocket] Server error:', err)
       if (!listening) {
+        clearInterval(heartbeat)
         if (wss === server) wss = undefined
         reject(err)
       }
@@ -144,6 +179,8 @@ export const closeWebSocket = (): Promise<void> => {
 
   const server = wss
   wss = undefined
+  clearInterval(heartbeatTimer)
+  heartbeatTimer = undefined
 
   server.clients.forEach((client) => client.terminate())
 

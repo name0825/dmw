@@ -354,11 +354,11 @@ test('a heartbeat stores agentVersion and a later heartbeat without a valid one 
   }
 })
 
-test('a device goes OFFLINE after more than 30 seconds without a heartbeat, then recovers to ONLINE on the next heartbeat', async () => {
+test('a device goes OFFLINE after more than 60 seconds without a heartbeat, then recovers to ONLINE on the next heartbeat', async () => {
   const app = buildApp()
   try {
     const apiKey = 'timeout-agent-key-1234567890'
-    const staleTimestamp = new Date(Date.now() - 31_000).toISOString()
+    const staleTimestamp = new Date(Date.now() - 61_000).toISOString()
     const deviceId = await seedPairedDevice(apiKey, { last_seen: staleTimestamp, status: 'ONLINE' })
 
     await updateOfflineStates()

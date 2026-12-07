@@ -62,7 +62,20 @@ const applyAlertCooldown = (alerts: DeviceAlert[]): DeviceAlert[] => {
   })
 }
 
-const recordAlertCooldown = (alerts: DeviceAlert[]) => {
+/** 삭제된 기기의 쿨다운 항목을 제거해 Map 이 무한히 커지지 않게 한다. */
+export const forgetDeviceAlertCooldowns = (deviceId: number | string) => {
+  const prefix = `${deviceId}-`
+  for (const key of lastAlertTimestamps.keys()) {
+    if (key.startsWith(prefix)) lastAlertTimestamps.delete(key)
+  }
+}
+
+export const hasAlertCooldownFor = (deviceId: number | string): boolean => {
+  const prefix = `${deviceId}-`
+  return [...lastAlertTimestamps.keys()].some((key) => key.startsWith(prefix))
+}
+
+const recordAlertCooldown =(alerts: DeviceAlert[]) => {
   const now = Date.now()
   for (const alert of alerts) {
     lastAlertTimestamps.set(`${alert.deviceId}-${alert.metric}`, now)

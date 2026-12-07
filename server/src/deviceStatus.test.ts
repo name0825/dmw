@@ -3,15 +3,26 @@ import assert from 'node:assert/strict'
 
 import { evaluateDeviceStatus } from './deviceStatus.js'
 
-test('ONLINE device becomes OFFLINE after 30 seconds without heartbeat', () => {
+test('ONLINE device becomes OFFLINE after 60 seconds without heartbeat', () => {
   const now = new Date('2026-08-14T12:00:00.000Z')
   const result = evaluateDeviceStatus({
     status: 'ONLINE',
-    last_seen: '2026-08-14T11:59:29.000Z',
-    updated_at: '2026-08-14T11:59:29.000Z',
+    last_seen: '2026-08-14T11:58:59.000Z',
+    updated_at: '2026-08-14T11:58:59.000Z',
   }, now)
 
   assert.equal(result, 'OFFLINE')
+})
+
+test('ONLINE device stays ONLINE within 60 seconds of the last heartbeat', () => {
+  const now = new Date('2026-08-14T12:00:00.000Z')
+  const result = evaluateDeviceStatus({
+    status: 'ONLINE',
+    last_seen: '2026-08-14T11:59:01.000Z',
+    updated_at: '2026-08-14T11:59:01.000Z',
+  }, now)
+
+  assert.equal(result, 'ONLINE')
 })
 
 test('WAKE_TIMEOUT remains pending until three minutes pass', () => {

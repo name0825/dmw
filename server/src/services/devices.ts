@@ -4,6 +4,7 @@ import { isValidIp, isValidMac, normalizeIp, normalizeMac } from '../utils/valid
 import { serializeDeviceRow, validateMetricSelection, type MetricKey } from '../metricSelection.js'
 import { sendWakePacket } from './wake.js'
 import { broadcastState } from './ws.js'
+import { forgetDeviceAlertCooldowns } from './monitoring.js'
 
 const MAX_DEVICE_NAME_LENGTH = 100
 
@@ -323,6 +324,7 @@ export const handleDeleteDevice = async (request: any, reply: any) => {
     await withTransaction(async (tx) => {
       await tx.run('DELETE FROM devices WHERE id = ?', [id])
     })
+    forgetDeviceAlertCooldowns(id)
 
     try {
       await broadcastState()
