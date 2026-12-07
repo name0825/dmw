@@ -61,7 +61,7 @@ export const parseVmStat = (stdout, total) => {
 const getMemoryUsage = async () => {
   if (os.platform() !== 'darwin') return getFreeMemoryUsage()
   try {
-    const { stdout } = await execFileAsync('vm_stat')
+    const { stdout } = await execFileAsync('vm_stat', [], { timeout: 10000 })
     return parseVmStat(stdout, os.totalmem()) ?? getFreeMemoryUsage()
   } catch {
     return getFreeMemoryUsage()

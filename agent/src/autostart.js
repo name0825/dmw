@@ -29,10 +29,12 @@ const read = name => { try { return JSON.parse(fs.readFileSync(path.join(state, 
 const write = (name, value) => { const file = path.join(state, name); fs.writeFileSync(file + '.tmp', JSON.stringify(value)); fs.renameSync(file + '.tmp', file) };
 let failures = 0, failedVersion = null, child = null, timer = null, stopping = false;
 const rollback = active => {
-  write('rollback.json', { version: active.version });
-  if (semver.test(active.previous) && fs.existsSync(path.join(state, 'versions', active.previous, 'src/index.js'))) write('active.json', { version: active.previous });
-  else fs.rmSync(path.join(state, 'active.json'), { force: true });
-  console.error('새 버전 ' + active.version + ' 이(가) 반복 실패하여 이전 버전으로 되돌립니다.');
+  try {
+    write('rollback.json', { version: active.version });
+    if (semver.test(active.previous) && fs.existsSync(path.join(state, 'versions', active.previous, 'src/index.js'))) write('active.json', { version: active.previous });
+    else fs.rmSync(path.join(state, 'active.json'), { force: true });
+    console.error('새 버전 ' + active.version + ' 이(가) 반복 실패하여 이전 버전으로 되돌립니다.');
+  } catch (error) { console.error('버전 ' + active.version + ' 롤백에 실패했습니다:', error) }
 };
 function start() {
   const active = read('active.json');
