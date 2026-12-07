@@ -11,6 +11,16 @@ const escapeSlack = (text: string): string =>
 const escapeDiscord = (text: string): string =>
   text.replace(/[\\*_~`|>#[\]()<:]/g, '\\$&').replace(/@/g, '@\u200b')
 
+const truncateEscaped = (escaped: string, limit: number): string => {
+  if (escaped.length <= limit) return escaped
+  let end = 0
+  for (const [token] of escaped.matchAll(/\\[\s\S]|@​|[\s\S]/gu)) {
+    if (end + token.length > limit) break
+    end += token.length
+  }
+  return escaped.slice(0, end)
+}
+
 /**
  * 알림 전송 실행 함수.
  *
@@ -26,7 +36,7 @@ export const notifyAlerts = async (alerts: DeviceAlert[]): Promise<void> => {
   if (!webhookUrl && !(telegramBotToken && telegramChatId)) return
 
   const buildMessage = (escape: (text: string) => string) => alerts
-    .map((alert) => `[${escape(String(alert.deviceName ?? `#${alert.deviceId}`))}] ${alert.metric === 'offline' ? 'OFFLINE' : `${escape(String(alert.metric)).toUpperCase()} ${alert.value}%`} · ${escape(String(alert.message))}`)
+    .map((alert) => `[${escape(String(alert.deviceName ?? `#${alert.deviceId}`))}] ${alert.metric === 'offline' ? 'OFFLINE' : `${escape(String(alert.metric).toUpperCase())} ${alert.value}%`} · ${escape(String(alert.message))}`)
     .join('\n')
   const message = buildMessage((text) => text)
 
@@ -39,7 +49,7 @@ export const notifyAlerts = async (alerts: DeviceAlert[]): Promise<void> => {
           allowed_mentions: { parse: [] as string[] },
           embeds: [{
             title: 'Device monitoring alert',
-            description: buildMessage(escapeDiscord).slice(0, 4096),
+            description: truncateEscaped(buildMessage(escapeDiscord), 4096),
             color: 15158332,
           }],
         }

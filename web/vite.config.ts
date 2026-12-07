@@ -53,12 +53,26 @@ const configureProxy = (proxyServer: { on: (event: string, listener: (...args: a
   proxyServer.on('proxyReqWs', (proxyReq: ForwardTarget, req: ForwardSource) => overwriteForwardedHeaders(proxyReq, req))
 }
 
+const apiResponseHeaders: Record<string, string> = {
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
+}
+
+const configureApiProxy = (proxyServer: Parameters<typeof configureProxy>[0]) => {
+  configureProxy(proxyServer)
+  proxyServer.on('proxyRes', (proxyRes: { headers: Record<string, string | string[] | undefined> }) => {
+    Object.assign(proxyRes.headers, apiResponseHeaders)
+  })
+}
+
 const proxy = {
   '/api': {
     target: `http://localhost:${serverPort}`,
     changeOrigin: true,
     rewrite: (p: string) => p.replace(/^\/api/, ''),
-    configure: configureProxy,
+    configure: configureApiProxy,
   },
   '/ws': {
     target: `ws://localhost:${wsPort}`,

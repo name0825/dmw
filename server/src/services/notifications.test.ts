@@ -115,6 +115,32 @@ test('Discord alerts suppress mentions and neutralize markdown links', async () 
   })
 })
 
+test('Discord truncation never cuts inside an escape sequence', async () => {
+  await withWebhookEnv({ DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/x' }, async (calls) => {
+    for (const filler of ['*', '@', 'a*', 'a@']) {
+      calls.length = 0
+      await notifyAlerts([{ ...hostileAlert, deviceName: 'n', message: filler.repeat(4000) }])
+
+      const description: string = calls[0].body.embeds[0].description
+      assert.ok(description.length <= 4096)
+      assert.ok(description.length >= 4094)
+      const stripped = description.replace(/\\[\s\S]|@​/g, '')
+      assert.ok(!stripped.includes('\\'))
+      assert.ok(!stripped.includes('@'))
+      assert.ok(!description.endsWith('\\') || description.endsWith('\\\\'))
+    }
+  })
+})
+
+test('Alert metric is upper-cased before escaping so entities stay intact', async () => {
+  await withWebhookEnv({ SLACK_WEBHOOK_URL: 'https://hooks.slack.example/T/B/X' }, async (calls) => {
+    await notifyAlerts([{ ...hostileAlert, metric: '<b>&cpu' }])
+
+    assert.ok(calls[0].body.text.includes('&lt;B&gt;&amp;CPU 0%'))
+    assert.ok(!calls[0].body.text.includes('&LT;'))
+  })
+})
+
 test('Telegram alerts stay plain text without parse_mode', async () => {
   await withWebhookEnv({ TELEGRAM_BOT_TOKEN: '123456:token', TELEGRAM_CHAT_ID: '-100123' }, async (calls) => {
     await notifyAlerts([hostileAlert])
