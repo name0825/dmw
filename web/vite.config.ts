@@ -68,6 +68,14 @@ const proxy = {
   },
 }
 
+const securityHeaders = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+}
+
 export default defineConfig({
   plugins: [react()],
   server: {
@@ -79,5 +87,6 @@ export default defineConfig({
     port: previewPort,
     host: '0.0.0.0',
     proxy,
+    headers: securityHeaders,
   },
 })
