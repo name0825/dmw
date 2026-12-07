@@ -5,6 +5,12 @@
 import type { DeviceAlert } from '../alerts.js'
 import { withTransaction } from '../database/index.js'
 
+const escapeSlack = (text: string): string =>
+  text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+const escapeDiscord = (text: string): string =>
+  text.replace(/[\\*_~`|>#[\]()<:]/g, '\\$&').replace(/@/g, '@\u200b')
+
 /**
  * 알림 전송 실행 함수.
  *
@@ -19,9 +25,10 @@ export const notifyAlerts = async (alerts: DeviceAlert[]): Promise<void> => {
   const telegramChatId = process.env.TELEGRAM_CHAT_ID
   if (!webhookUrl && !(telegramBotToken && telegramChatId)) return
 
-  const message = alerts
-    .map((alert) => `[${alert.deviceName ?? `#${alert.deviceId}`}] ${alert.metric === 'offline' ? 'OFFLINE' : `${alert.metric.toUpperCase()} ${alert.value}%`} · ${alert.message}`)
+  const buildMessage = (escape: (text: string) => string) => alerts
+    .map((alert) => `[${escape(String(alert.deviceName ?? `#${alert.deviceId}`))}] ${alert.metric === 'offline' ? 'OFFLINE' : `${escape(String(alert.metric)).toUpperCase()} ${alert.value}%`} · ${escape(String(alert.message))}`)
     .join('\n')
+  const message = buildMessage((text) => text)
 
   const deliveries: Promise<void>[] = []
 
@@ -29,14 +36,15 @@ export const notifyAlerts = async (alerts: DeviceAlert[]): Promise<void> => {
     const payload = webhookUrl.includes('discord')
       ? {
           username: 'DMW Alert',
+          allowed_mentions: { parse: [] as string[] },
           embeds: [{
             title: 'Device monitoring alert',
-            description: message.slice(0, 4096),
+            description: buildMessage(escapeDiscord).slice(0, 4096),
             color: 15158332,
           }],
         }
       : {
-          text: `DMW Alert\n${message}`,
+          text: `DMW Alert\n${buildMessage(escapeSlack)}`,
         }
 
     deliveries.push(sendNotification(webhookUrl, payload))

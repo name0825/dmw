@@ -1,4 +1,4 @@
-import test, { after, beforeEach } from 'node:test'
+import test, { after, beforeEach, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import bcrypt from 'bcryptjs'
 import fs from 'node:fs'
@@ -260,4 +260,37 @@ test('pairing rejects a non-string pairingCode and an over-long name with 400', 
   assert.equal(longName.status, 400)
   const unused = await getDb().get('SELECT used_at FROM pairing_codes WHERE code = ?', ['LONGNAME1'])
   assert.ok(unused, 'code must not be consumed by a rejected request')
+})
+
+test('pairing with an unknown, used, or expired code never reaches bcrypt', async () => {
+  const expiredAt = new Date(Date.now() - 60_000).toISOString()
+  await getDb().run('INSERT INTO pairing_codes (code, expires_at) VALUES (?, ?)', ['EXPIRED-CODE', expiredAt])
+  await seedPairingCode('USED-CODE')
+  await getDb().run('UPDATE pairing_codes SET used_at = ? WHERE code = ?', [new Date().toISOString(), 'USED-CODE'])
+
+  const hash = mock.method(bcrypt, 'hash')
+  try {
+    for (const pairingCode of ['NO-SUCH-CODE', 'EXPIRED-CODE', 'USED-CODE']) {
+      const pairReply = reply()
+      await handlePair({ body: { pairingCode, macAddress: 'AA:BB:CC:DD:EE:30', ipAddress: '192.168.1.70' } }, pairReply)
+      assert.equal(pairReply.status, 401)
+    }
+    assert.equal(hash.mock.callCount(), 0)
+  } finally {
+    hash.mock.restore()
+  }
+})
+
+test('two concurrent pairings with the same valid code produce exactly one success', async () => {
+  await seedPairingCode('RACE-CODE')
+
+  const replies = [reply(), reply()]
+  await Promise.all([
+    handlePair({ body: { pairingCode: 'RACE-CODE', macAddress: 'AA:BB:CC:DD:EE:31', ipAddress: '192.168.1.71' } }, replies[0]),
+    handlePair({ body: { pairingCode: 'RACE-CODE', macAddress: 'AA:BB:CC:DD:EE:32', ipAddress: '192.168.1.72' } }, replies[1]),
+  ])
+
+  assert.deepEqual(replies.map((r) => r.status).sort(), [200, 401])
+  const count = await getDb().get('SELECT COUNT(*) AS n FROM devices')
+  assert.equal(count.n, 1)
 })

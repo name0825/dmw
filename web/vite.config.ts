@@ -36,16 +36,35 @@ const wsPort = Number(process.env.WS_PORT || dmwConf.WS_PORT || serverPort + 1)
 const devPort = Number(process.env.WEB_DEV_PORT || dmwConf.WEB_DEV_PORT || 5173)
 const previewPort = Number(process.env.WEB_PREVIEW_PORT || dmwConf.WEB_PREVIEW_PORT || 4173)
 
+type ForwardTarget = { setHeader: (name: string, value: string) => void; removeHeader: (name: string) => void }
+type ForwardSource = { socket: { remoteAddress?: string }; headers: Record<string, string | string[] | undefined> }
+
+const overwriteForwardedHeaders = (proxyReq: ForwardTarget, req: ForwardSource) => {
+  for (const name of Object.keys(req.headers)) {
+    if (name === 'forwarded' || name === 'x-real-ip' || name.startsWith('x-forwarded-')) proxyReq.removeHeader(name)
+  }
+  const remote = (req.socket.remoteAddress ?? '').replace(/^::ffff:/i, '')
+  if (remote) proxyReq.setHeader('x-forwarded-for', remote)
+  else proxyReq.removeHeader('x-forwarded-for')
+}
+
+const configureProxy = (proxyServer: { on: (event: string, listener: (...args: any[]) => void) => unknown }) => {
+  proxyServer.on('proxyReq', (proxyReq: ForwardTarget, req: ForwardSource) => overwriteForwardedHeaders(proxyReq, req))
+  proxyServer.on('proxyReqWs', (proxyReq: ForwardTarget, req: ForwardSource) => overwriteForwardedHeaders(proxyReq, req))
+}
+
 const proxy = {
   '/api': {
     target: `http://localhost:${serverPort}`,
     changeOrigin: true,
     rewrite: (p: string) => p.replace(/^\/api/, ''),
+    configure: configureProxy,
   },
   '/ws': {
     target: `ws://localhost:${wsPort}`,
     ws: true,
     rewrite: (p: string) => p.replace(/^\/ws/, ''),
+    configure: configureProxy,
   },
 }
 

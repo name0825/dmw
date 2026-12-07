@@ -53,3 +53,77 @@ test('sends Telegram alerts with the configured bot credentials', async () => {
     else process.env.TELEGRAM_CHAT_ID = previousTelegramChatId
   }
 })
+
+const withWebhookEnv = async (env: Record<string, string>, run: (calls: Array<{ input: unknown, body: any }>) => Promise<void>) => {
+  const keys = ['DISCORD_WEBHOOK_URL', 'SLACK_WEBHOOK_URL', 'TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID']
+  const previousFetch = globalThis.fetch
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]))
+  const calls: Array<{ input: unknown, body: any }> = []
+
+  try {
+    for (const key of keys) delete process.env[key]
+    Object.assign(process.env, env)
+    globalThis.fetch = async (input, init) => {
+      calls.push({ input, body: JSON.parse(String(init?.body)) })
+      return new Response(null, { status: 200 })
+    }
+    await run(calls)
+  } finally {
+    globalThis.fetch = previousFetch
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key]
+      else process.env[key] = previous[key]
+    }
+  }
+}
+
+const hostileAlert = {
+  deviceId: 7,
+  deviceName: '<!channel> [x](http://evil.example) @everyone',
+  level: 'critical' as const,
+  metric: 'offline' as const,
+  value: 0,
+  message: '<!here> <@U123> & more',
+  createdAt: '2026-09-16T00:00:00.000Z',
+}
+
+test('Slack alerts escape control characters in device names and messages', async () => {
+  await withWebhookEnv({ SLACK_WEBHOOK_URL: 'https://hooks.slack.example/T/B/X' }, async (calls) => {
+    await notifyAlerts([hostileAlert])
+
+    assert.equal(calls.length, 1)
+    const text: string = calls[0].body.text
+    assert.ok(!text.includes('<!channel>'))
+    assert.ok(!text.includes('<!here>'))
+    assert.ok(!text.includes('<@U123>'))
+    assert.ok(text.includes('&lt;!channel&gt;'))
+    assert.ok(text.includes('&amp; more'))
+  })
+})
+
+test('Discord alerts suppress mentions and neutralize markdown links', async () => {
+  await withWebhookEnv({ DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/x' }, async (calls) => {
+    await notifyAlerts([hostileAlert])
+
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0].body.allowed_mentions, { parse: [] })
+    const description: string = calls[0].body.embeds[0].description
+    assert.ok(!/(^|[^\\])\[x\]\(/.test(description))
+    assert.ok(description.includes('\\[x\\]\\(http'))
+    assert.ok(!description.includes('@everyone'))
+    assert.ok(!description.includes('<!here>'))
+  })
+})
+
+test('Telegram alerts stay plain text without parse_mode', async () => {
+  await withWebhookEnv({ TELEGRAM_BOT_TOKEN: '123456:token', TELEGRAM_CHAT_ID: '-100123' }, async (calls) => {
+    await notifyAlerts([hostileAlert])
+
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].body.parse_mode, undefined)
+    assert.equal(
+      calls[0].body.text,
+      'DMW Alert\n[<!channel> [x](http://evil.example) @everyone] OFFLINE · <!here> <@U123> & more',
+    )
+  })
+})

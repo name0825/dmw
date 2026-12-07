@@ -167,6 +167,13 @@ export const handlePair = async (request: any, reply: any) => {
   const normalizedIp = normalizeIp(ipAddress) as string
 
   try {
+    const precheckAt = new Date().toISOString()
+    const candidate = await getDb().get(
+      'SELECT 1 AS ok FROM pairing_codes WHERE code = ? AND used_at IS NULL AND expires_at >= ?',
+      [pairingCode, precheckAt]
+    )
+    if (!candidate) throw new InvalidPairingCodeError()
+
     const agentKey = generateApiKey()
     const agentKeyHint = agentKey.substring(0, API_KEY_HINT_LEN)
     const agentKeyHash = await bcrypt.hash(agentKey, 10)
