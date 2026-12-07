@@ -324,7 +324,7 @@ export const handleDeleteDevice = async (request: any, reply: any) => {
     await withTransaction(async (tx) => {
       await tx.run('DELETE FROM devices WHERE id = ?', [id])
     })
-    forgetDeviceAlertCooldowns(id)
+    forgetDeviceAlertCooldowns(Number(id))
 
     try {
       await broadcastState()

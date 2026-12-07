@@ -31,3 +31,19 @@ test('deleting a device drops its alert cooldown entries', async () => {
 
   assert.equal(hasAlertCooldownFor(deviceId), false)
 })
+
+test('deleting by a zero-padded id still drops the cooldown entries', async () => {
+  const result = await db.run(
+    'INSERT INTO devices (name, mac_address, ip_address, last_seen, status, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ['padded', 'AA:BB:CC:00:20:02', '192.168.1.61', STALE, 'ONLINE', STALE],
+  )
+  const deviceId = result.lastID as number
+
+  await updateOfflineStates()
+  assert.equal(hasAlertCooldownFor(deviceId), true)
+
+  const reply = { code: () => reply, send: () => reply }
+  await handleDeleteDevice({ params: { id: `0${deviceId}` } }, reply)
+
+  assert.equal(hasAlertCooldownFor(deviceId), false)
+})

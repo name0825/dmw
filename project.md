@@ -58,7 +58,7 @@ DMW는 이를 하나의 웹 UI로 통합하여 다음 작업을 간단하게 수
 11. 최소 1개 OS를 지원하는 Agent가 CPU / MEM / Disk 정보를 서버로 주기적으로 전송한다.
 12. Agent는 **10초 주기**로 heartbeat 및 상태 정보를 서버에 push한다.
 13. 서버는 Agent의 마지막 heartbeat를 기준으로 온라인 / 오프라인 상태를 판정한다.
-14. Agent가 **30초 이상 heartbeat를 보내지 않으면 OFFLINE**으로 판정한다.
+14. Agent가 **60초 이상 heartbeat를 보내지 않으면 OFFLINE**으로 판정한다.
 15. 웹 UI에서 최신 CPU / MEM / Disk 상태를 확인할 수 있다.
 16. Agent → 서버 통신에는 API Key 인증을 적용한다.
 17. 최신 상태 데이터는 `device_metrics_latest` 별도 테이블로 관리한다.
@@ -185,7 +185,7 @@ Wake 요청 이후:
 | P0 | Agent 인증 | Agent → Server 요청에 API Key 인증 적용 | 완료 |
 | P0 | Agent heartbeat | Agent가 10초마다 heartbeat 전송 | 완료 |
 | P0 | 리소스 모니터링 | CPU / MEM / Disk 사용량 수집 및 전송 | 완료 |
-| P0 | 온/오프라인 판정 | 마지막 heartbeat 기준 30초 미수신 시 OFFLINE | 완료 |
+| P0 | 온/오프라인 판정 | 마지막 heartbeat 기준 60초 미수신 시 OFFLINE | 완료 |
 | P0 | WebSocket 실시간 반영 | 서버가 최신 상태를 브라우저에 WebSocket으로 push | 완료 |
 | P1 | 추가 OS Agent | Windows 등 타 OS 지원 | 완료 |
 | P1 | 상태 이력 그래프 | 시간별 CPU / MEM / Disk 추이 표시 | 완료 |
@@ -198,7 +198,7 @@ Wake 요청 이후:
 - Agent heartbeat 주기: **10초**
 - `NOT_PAIRED`: 디바이스는 등록되었으나 Agent 페어링이 완료되지 않은 상태
 - `ONLINE`: 정상적인 heartbeat가 확인되는 상태
-- `OFFLINE`: 페어링은 완료되었으나 마지막 heartbeat 이후 **30초 이상** 경과
+- `OFFLINE`: 페어링은 완료되었으나 마지막 heartbeat 이후 **60초 이상** 경과
 - `WAKE_TIMEOUT`: 페어링된 디바이스에 WOL 요청 후 최대 **3분** 동안 ONLINE 전환이 확인되지 않은 상태
 - 일시적인 heartbeat 지연으로 인한 오탐을 줄이기 위해 단일 요청 실패가 아닌 마지막 heartbeat 시간 기준으로 판정
 
@@ -717,7 +717,7 @@ created_at
 - [x] 잘못된 API Key 요청이 거부된다.
 - [x] Agent가 10초마다 heartbeat를 전송한다.
 - [x] CPU / MEM / Disk 데이터가 정상적으로 수집된다.
-- [x] 마지막 heartbeat 이후 30초 이상 지나면 OFFLINE으로 변경된다.
+- [x] 마지막 heartbeat 이후 60초 이상 지나면 OFFLINE으로 변경된다.
 - [x] Agent가 다시 heartbeat를 보내면 ONLINE으로 복구된다.
 
 ### 실시간 UI
@@ -747,7 +747,7 @@ created_at
 - [x] WOL 요청 후 3분 내 상태 변화가 없으면 실패 상태가 표시된다.
 - [x] 최소 1대 이상의 디바이스에서 Agent를 통해 CPU / MEM / Disk 상태가 수집된다.
 - [x] Agent는 10초 주기로 heartbeat를 전송한다.
-- [x] heartbeat가 30초 이상 끊기면 디바이스가 OFFLINE으로 판정된다.
+- [x] heartbeat가 60초 이상 끊기면 디바이스가 OFFLINE으로 판정된다.
 - [x] Agent ↔ Server 통신에 API Key 인증이 적용되어 있다.
 - [x] 최신 상태 데이터가 `device_metrics_latest` 별도 테이블에서 관리된다.
 - [x] 웹 UI에서 최신 상태가 WebSocket으로 실시간 반영된다.
@@ -816,7 +816,7 @@ created_at
 ### v0.3
 
 - 기존 v0.2의 모호한 "실시간" 표현을 **10초 heartbeat 주기**로 구체화
-- 온라인 / 오프라인 판정 기준을 **마지막 heartbeat 30초 초과 미수신**으로 명시
+- 온라인 / 오프라인 판정 기준을 **마지막 heartbeat 60초 초과 미수신**으로 명시
 - JWT 방식으로 사용자 인증 확정
 - Agent 인증과 사용자 인증의 책임을 분리
 - WOL 성공 / 실패 판정 기준을 **최대 3분**으로 명시

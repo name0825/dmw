@@ -1,4 +1,4 @@
-import test from 'node:test'
+import test, { mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { AddressInfo } from 'node:net'
@@ -21,15 +21,23 @@ const open = async (autoPong: boolean) => {
 test('heartbeat keeps clients that answer pings and terminates ones that do not', async () => {
   const responsive = await open(true)
   const silent = await open(false)
+  mock.timers.enable({ apis: ['setInterval'] })
   const timers = [responsive, silent].map(({ server }) => startHeartbeat(server, 50))
   try {
-    await once(silent.client, 'close')
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    const [responsiveConn] = responsive.server.clients
+    const ponged = once(responsiveConn, 'pong')
+    mock.timers.tick(50)
+    await ponged
+    const [silentConn] = silent.server.clients
+    const closed = Promise.all([once(silent.client, 'close'), once(silentConn, 'close')])
+    mock.timers.tick(50)
+    await closed
     assert.equal(silent.server.clients.size, 0)
     assert.equal(responsive.client.readyState, WebSocket.OPEN)
     assert.equal(responsive.server.clients.size, 1)
   } finally {
     timers.forEach(clearInterval)
+    mock.timers.reset()
     responsive.client.terminate()
     await Promise.all([responsive, silent].map(({ server }) => new Promise((resolve) => server.close(resolve))))
   }

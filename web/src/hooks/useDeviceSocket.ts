@@ -28,7 +28,7 @@ export const useDeviceSocket = (
     let connectStartedAt = 0
     let watchdogTimer: number | null = null
 
-    // 서버는 10초마다 브로드캐스트하므로, 이 시간 동안 메시지가 없으면 반쯤 죽은 연결로 보고 닫는다.
+    // 서버는 10초마다 브로드캐스트하므로, 이 시간 동안 메시지가 없으면 반쯤 죽은 연결로 보고 닫는다. onclose 를 기다리지 않고 바로 재연결한다.
     const SILENCE_LIMIT_MS = 30000
     const BASE_BACKOFF_MS = 1500
     const MAX_BACKOFF_MS = 30000
@@ -59,7 +59,16 @@ export const useDeviceSocket = (
 
       const armWatchdog = () => {
         clearWatchdog()
-        watchdogTimer = window.setTimeout(() => current.close(), SILENCE_LIMIT_MS)
+        watchdogTimer = window.setTimeout(() => {
+          watchdogTimer = null
+          if (cancelled) return
+          current.onopen = null
+          current.onmessage = null
+          current.onclose = null
+          current.onerror = null
+          current.close()
+          scheduleReconnect()
+        }, SILENCE_LIMIT_MS)
       }
 
       current.onopen = () => {
