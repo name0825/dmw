@@ -321,6 +321,10 @@ export default function App() {
       if (isSelected(device, 'memory_temp') && hasValue(device.memory_temp)) chips.push(`MEM ${formatTemp(device.memory_temp)}`)
       if (isSelected(device, 'cpu_clock') && hasValue(device.cpu_clock)) chips.push(`CPU ${formatCpuClock(device.cpu_clock)}`)
       if (isSelected(device, 'memory_clock') && hasValue(device.memory_clock)) chips.push(`MEM ${Math.round(device.memory_clock)} MT/s`)
+      if (isSelected(device, 'fan_speed') && Array.isArray(device.fans)) {
+        if (device.fans.length === 0) chips.push('팬 없음')
+        else device.fans.forEach((rpm, index) => chips.push(device.fans!.length === 1 ? `팬 ${Math.round(rpm)} RPM` : `팬 ${index + 1} ${Math.round(rpm)} RPM`))
+      }
     }
 
     return (

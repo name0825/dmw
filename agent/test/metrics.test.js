@@ -12,6 +12,7 @@ import { parseDfDisks, parseLsblkDisks } from '../src/metrics/unix.js'
 import { collectLinuxDisks, collectLinuxSensors, parseSmbiosType17, diskBaseName } from '../src/metrics/linux.js'
 import { METRIC_KEYS, normalizeSelect, parseCollectSelection } from '../src/metrics/select.js'
 import { collectMetrics } from '../src/metrics/index.js'
+import { parseSmcOutput, collectDarwinSensors, resetDarwinState, SMC_SOURCE } from '../src/metrics/darwin.js'
 
 const GiB = 1024 ** 3
 
@@ -152,6 +153,13 @@ const withTmp = (fn) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dmw-sys-'))
   try { return fn(root) } finally { fs.rmSync(root, { recursive: true, force: true }) }
 }
+
+const withTmpAsync = async (fn) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dmw-smc-test-'))
+  try { return await fn(path.join(root, 'bin')) } finally { fs.rmSync(root, { recursive: true, force: true }) }
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve))
 
 test('Linux physical inventory includes unmounted HDDs without inventing usage', () => {
   assert.deepEqual(parseLsblkDisks(JSON.stringify({ blockdevices: [
@@ -345,8 +353,9 @@ test('smbios type 17 parsing prefers configured speed and ignores empty values',
   assert.equal(parseSmbiosType17(undefined), undefined)
 })
 
-test('selection defaults to all 8 keys and ignores unknown keys', () => {
-  assert.equal(METRIC_KEYS.length, 8)
+test('selection defaults to all 9 keys and ignores unknown keys', () => {
+  assert.equal(METRIC_KEYS.length, 9)
+  assert.ok(METRIC_KEYS.includes('fan_speed'))
   assert.deepEqual([...normalizeSelect(undefined)], METRIC_KEYS)
   assert.deepEqual([...normalizeSelect(['cpu_temp', 'bogus', 'disk_usage'])], ['cpu_temp', 'disk_usage'])
   assert.deepEqual([...normalizeSelect([])], [])
@@ -369,4 +378,103 @@ test('heartbeat response collect list is applied; old server responses keep coll
 test('collectMetrics with an empty selection collects nothing and ignores unknown keys', async () => {
   assert.deepEqual(await collectMetrics([]), {})
   assert.deepEqual(await collectMetrics(['bogus']), {})
+})
+
+test('parseSmcOutput reads Intel-style two fan output with cpu temp', () => {
+  assert.deepEqual(parseSmcOutput('fans 2\nfan 0 1850\nfan 1 2012.6\ncputemp 61.5\n'), { fans: [1850, 2013], cpuTempC: 61.5 })
+})
+
+test('parseSmcOutput reads Apple Silicon single fan and a stopped fan', () => {
+  assert.deepEqual(parseSmcOutput('fans 1\nfan 0 0\ncputemp 42.3\n'), { fans: [0], cpuTempC: 42.3 })
+})
+
+test('parseSmcOutput reports fanless Macs as an empty fan list and omits fans on failure', () => {
+  assert.deepEqual(parseSmcOutput('fans 0\ncputemp 40.0\n'), { fans: [], cpuTempC: 40 })
+  assert.deepEqual(parseSmcOutput('cputemp 40.0\n'), { cpuTempC: 40 })
+  assert.deepEqual(parseSmcOutput('fans 2\n'), {})
+  assert.deepEqual(parseSmcOutput(''), {})
+})
+
+test('parseSmcOutput ignores garbage and out-of-range lines', () => {
+  const out = ['fans 2', 'fan 0 99999', 'fan 1 -5', 'fan x 100', 'fan 5 100', 'cputemp nan', 'cputemp 300', 'cputemp 3', 'junk', 'fan 0 1200'].join('\n')
+  assert.deepEqual(parseSmcOutput(out), { fans: [1200] })
+  assert.deepEqual(parseSmcOutput('fans 99\nfan 0 1000\n'), {})
+})
+
+test('darwin sensors do no work unless fan_speed or cpu_temp is selected', async () => {
+  resetDarwinState()
+  let called = false
+  const exec = async () => { called = true; return { stdout: '' } }
+  assert.deepEqual(await collectDarwinSensors({ select: ['cpu_usage'], exec }), {})
+  assert.equal(called, false)
+})
+
+test('darwin sensors return {} without throwing when compilation fails and back off for an hour', () => withTmpAsync(async (binDir) => {
+  resetDarwinState()
+  let calls = 0
+  const exec = async () => { calls++; throw new Error('cc: command not found') }
+  let clock = 1000
+  const options = { select: ['fan_speed', 'cpu_temp'], exec, binDir, now: () => clock }
+  assert.deepEqual(await collectDarwinSensors(options), {})
+  await settle()
+  assert.deepEqual(await collectDarwinSensors(options), {})
+  assert.equal(calls, 1)
+  assert.deepEqual(fs.readdirSync(binDir), [])
+  clock += 60 * 60 * 1000 + 1
+  assert.deepEqual(await collectDarwinSensors(options), {})
+  await settle()
+  assert.equal(calls, 2)
+}))
+
+test('darwin sensors never invoke cc when xcode-select fails', () => withTmpAsync(async (binDir) => {
+  resetDarwinState()
+  const cmds = []
+  const exec = async (cmd) => {
+    cmds.push(cmd)
+    throw new Error('xcode-select: note: No developer tools were found')
+  }
+  assert.deepEqual(await collectDarwinSensors({ select: ['cpu_temp'], exec, binDir, now: () => 1000 }), {})
+  await settle()
+  assert.deepEqual(cmds, ['/usr/bin/xcode-select'])
+}))
+
+test('darwin sensors compile once, cache the binary, honor selection and remove stale helpers', () => withTmpAsync(async (binDir) => {
+  resetDarwinState()
+  fs.mkdirSync(binDir, { recursive: true })
+  fs.writeFileSync(path.join(binDir, 'dmw-smc-000000000000'), 'old')
+  const compiles = []
+  let runs = 0
+  const exec = async (cmd, args) => {
+    if (cmd === '/usr/bin/xcode-select') return { stdout: '/Library/Developer/CommandLineTools\n' }
+    if (cmd === '/usr/bin/cc') {
+      compiles.push(args)
+      fs.writeFileSync(args[2], 'binary')
+      return { stdout: '' }
+    }
+    runs++
+    return { stdout: 'fans 1\nfan 0 1850\ncputemp 55.0\n' }
+  }
+  const [a, b] = await Promise.all([
+    collectDarwinSensors({ select: ['fan_speed', 'cpu_temp'], exec, binDir }),
+    collectDarwinSensors({ select: ['fan_speed'], exec, binDir }),
+  ])
+  assert.deepEqual(a, {})
+  assert.deepEqual(b, {})
+  await settle()
+  assert.deepEqual(await collectDarwinSensors({ select: ['fan_speed', 'cpu_temp'], exec, binDir }), { cpuTempC: 55, fanRpms: [1850] })
+  assert.deepEqual(await collectDarwinSensors({ select: ['fan_speed'], exec, binDir }), { fanRpms: [1850] })
+  assert.equal(compiles.length, 1)
+  assert.deepEqual(compiles[0].slice(0, 2), ['-O2', '-o'])
+  assert.ok(compiles[0].includes('IOKit'))
+  assert.equal(runs, 2)
+  const files = fs.readdirSync(binDir)
+  assert.equal(files.length, 1)
+  assert.match(files[0], /^dmw-smc-[0-9a-f]{12}$/)
+  assert.deepEqual(await collectDarwinSensors({ select: ['cpu_temp'], exec, binDir }), { cpuTempC: 55 })
+  assert.equal(compiles.length, 1)
+}))
+
+test('SMC helper source keeps the 80-byte struct assertion and read commands', () => {
+  assert.ok(SMC_SOURCE.includes('sizeof(Param) == 80'))
+  assert.ok(SMC_SOURCE.includes('IOConnectCallStructMethod(conn, 2,'))
 })

@@ -9,6 +9,7 @@ export const METRIC_KEYS = [
   'disk_temp',
   'cpu_clock',
   'memory_clock',
+  'fan_speed',
 ] as const
 
 export type MetricKey = (typeof METRIC_KEYS)[number]
@@ -21,6 +22,7 @@ export type ExtraMetrics = {
   cpuClock?: number
   memoryClock?: number
   disks?: DiskMetric[]
+  fanRpms?: number[]
 }
 
 export type HeartbeatMetrics = ExtraMetrics & {
@@ -31,6 +33,8 @@ export type HeartbeatMetrics = ExtraMetrics & {
 
 const MAX_DISKS = 32
 const MAX_DISK_NAME_LENGTH = 64
+const MAX_FANS = 8
+const MAX_FAN_RPM = 20000
 
 const isMetricKey = (value: unknown): value is MetricKey =>
   typeof value === 'string' && (METRIC_KEYS as readonly string[]).includes(value)
@@ -63,6 +67,16 @@ const sanitizeTemp = (value: unknown): number | undefined => {
 const sanitizeClock = (value: unknown): number | undefined => {
   const n = finiteNumber(value)
   return n !== undefined && n > 0 && n <= 20000 ? n : undefined
+}
+
+const sanitizeFanRpms = (value: unknown): number[] | undefined => {
+  if (!Array.isArray(value)) return undefined
+  const rpms: number[] = []
+  for (const item of value.slice(0, MAX_FANS)) {
+    const n = finiteNumber(item)
+    if (n !== undefined && n >= 0 && n <= MAX_FAN_RPM) rpms.push(Math.round(n))
+  }
+  return rpms.length > 0 || value.length === 0 ? rpms : undefined
 }
 
 const sanitizeDisks = (value: unknown): DiskMetric[] | undefined => {
@@ -110,6 +124,8 @@ export const sanitizeExtraMetrics = (body: any): ExtraMetrics => {
   const disks = sanitizeDisks(source.disks)
   if (disks && disks.length > 0) result.disks = disks
   else if (Array.isArray(source.disks) && source.disks.length === 0) result.disks = []
+  const fanRpms = sanitizeFanRpms(source.fanRpms)
+  if (fanRpms !== undefined) result.fanRpms = fanRpms
   return result
 }
 
@@ -123,6 +139,7 @@ export const applySelection = <T extends HeartbeatMetrics>(metrics: T, selection
   if (!selected.has('memory_temp')) delete result.memoryTemp
   if (!selected.has('cpu_clock')) delete result.cpuClock
   if (!selected.has('memory_clock')) delete result.memoryClock
+  if (!selected.has('fan_speed')) delete result.fanRpms
   if (result.disks?.length === 0) {
     if (!selected.has('disk_usage') && !selected.has('disk_temp')) delete result.disks
   } else if (result.disks) {
@@ -145,7 +162,7 @@ export const applySelection = <T extends HeartbeatMetrics>(metrics: T, selection
 }
 
 export const serializeDeviceRow = <T extends Record<string, any>>(row: T) => {
-  const { disks_json: disksJson, metric_selection: selectionRaw, ...rest } = row
+  const { disks_json: disksJson, fans_json: fansJson, metric_selection: selectionRaw, ...rest } = row
   let disks: DiskMetric[] | null = null
   if (typeof disksJson === 'string') {
     try {
@@ -155,9 +172,19 @@ export const serializeDeviceRow = <T extends Record<string, any>>(row: T) => {
       disks = null
     }
   }
+  let fans: number[] | null = null
+  if (typeof fansJson === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(fansJson)
+      if (Array.isArray(parsed)) fans = parsed as number[]
+    } catch {
+      fans = null
+    }
+  }
   return {
     ...rest,
     metric_selection: parseMetricSelection(selectionRaw),
     disks,
+    fans,
   }
 }

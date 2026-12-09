@@ -85,6 +85,7 @@ test('a heartbeat stores new scalars and disks, aggregate disk_usage is the max,
         memoryTempC: 40,
         cpuClockMhz: 3200,
         memoryClockMhz: 4800,
+        fanRpms: [1850, 2010],
         disks: [
           { name: 'C:', usage: 40.5, tempC: 35 },
           { name: 'D:', usage: 90 },
@@ -105,9 +106,11 @@ test('a heartbeat stores new scalars and disks, aggregate disk_usage is the max,
       { name: 'C:', usage: 40.5, tempC: 35 },
       { name: 'D:', usage: 90 },
     ])
+    assert.deepEqual(JSON.parse(latest.fans_json), [1850, 2010])
     const history = await getDb().get('SELECT * FROM device_metrics_history WHERE device_id = ?', [deviceId])
     assert.equal(history.cpu_temp, 55)
     assert.equal(history.disk_usage, 90)
+    assert.deepEqual(JSON.parse(history.fans_json), [1850, 2010])
 
     const reply: any = { code() { return this }, send(body: unknown) { this.body = body; return this } }
     await handleGetDevices({}, reply)
@@ -115,8 +118,10 @@ test('a heartbeat stores new scalars and disks, aggregate disk_usage is the max,
     assert.equal(device.cpu_temp, 55)
     assert.equal(device.memory_clock, 4800)
     assert.equal(device.disks.length, 2)
+    assert.deepEqual(device.fans, [1850, 2010])
     assert.deepEqual(device.metric_selection, ALL_METRIC_KEYS)
     assert.equal('disks_json' in device, false)
+    assert.equal('fans_json' in device, false)
     assert.equal('agent_key_hash' in device, false)
 
     const second = await app.inject({
@@ -132,6 +137,7 @@ test('a heartbeat stores new scalars and disks, aggregate disk_usage is the max,
     assert.equal(afterOmit.memory_clock, null)
     assert.equal(afterOmit.cpu_temp, null)
     assert.equal(afterOmit.memory_temp, null)
+    assert.equal(afterOmit.fans_json, null)
   } finally {
     await app.close()
   }

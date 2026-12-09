@@ -9,6 +9,7 @@ export type MetricKey =
   | 'disk_temp'
   | 'cpu_clock'
   | 'memory_clock'
+  | 'fan_speed'
 
 export type DiskMetric = {
   name: string
@@ -39,6 +40,7 @@ export type Device = {
   cpu_clock?: number | null
   memory_clock?: number | null
   disks?: DiskMetric[] | null
+  fans?: number[] | null
   update_state?: 'requested' | 'delivered' | 'installing' | 'up_to_date' | 'failed' | 'updated' | null
   update_message?: string | null
   update_state_at?: string | null

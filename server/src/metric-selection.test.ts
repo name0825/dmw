@@ -44,6 +44,19 @@ test('sanitizeExtraMetrics keeps valid values and drops invalid ones', () => {
   assert.equal(sanitizeExtraMetrics({ disks: Array.from({ length: 40 }, (_, i) => ({ name: `d${i}`, usage: 1 })) }).disks?.length, 32)
 })
 
+test('sanitizeExtraMetrics sanitizes fanRpms and keeps an empty list as measured-no-fans', () => {
+  assert.deepEqual(sanitizeExtraMetrics({ fanRpms: [1850.4, -1, 'x', 30000, 0, NaN] }).fanRpms, [1850, 0])
+  assert.deepEqual(sanitizeExtraMetrics({ fanRpms: [] }).fanRpms, [])
+  assert.deepEqual(sanitizeExtraMetrics({ fanRpms: Array.from({ length: 12 }, () => 1000) }).fanRpms, Array(8).fill(1000))
+  assert.equal('fanRpms' in sanitizeExtraMetrics({ fanRpms: ['x', -1] }), false)
+  assert.equal('fanRpms' in sanitizeExtraMetrics({ fanRpms: 1200 }), false)
+})
+
+test('applySelection drops fanRpms unless fan_speed is selected', () => {
+  assert.deepEqual(applySelection({ cpuUsage: 1, fanRpms: [1000] }, ['cpu_usage']), { cpuUsage: 1 })
+  assert.deepEqual(applySelection({ fanRpms: [1000] }, ['fan_speed']), { fanRpms: [1000] })
+})
+
 test('applySelection drops unselected metrics and per-disk fields', () => {
   const metrics = { cpuUsage: 1, diskUsage: 2, cpuTemp: 3, disks: [{ name: 'C:', usage: 2, tempC: 30 }] }
   assert.deepEqual(applySelection(metrics, ['disk_temp']), { disks: [{ name: 'C:', tempC: 30 }] })
@@ -91,8 +104,10 @@ test('disk limits independently allow 32 physical devices and 32 volumes without
 })
 
 test('serializeDeviceRow hides disks_json and exposes parsed disks and selection', () => {
-  const row = serializeDeviceRow({ id: 1, disks_json: '[{"name":"C:","usage":5}]', metric_selection: '["cpu_usage"]' })
-  assert.deepEqual(row, { id: 1, metric_selection: ['cpu_usage'], disks: [{ name: 'C:', usage: 5 }] })
+  const row = serializeDeviceRow({ id: 1, disks_json: '[{"name":"C:","usage":5}]', fans_json: '[1200]', metric_selection: '["cpu_usage"]' })
+  assert.deepEqual(row, { id: 1, metric_selection: ['cpu_usage'], disks: [{ name: 'C:', usage: 5 }], fans: [1200] })
+  assert.deepEqual(serializeDeviceRow({ id: 3, fans_json: '[]' }).fans, [])
+  assert.equal(serializeDeviceRow({ id: 4, fans_json: 'nope' }).fans, null)
   assert.deepEqual(serializeDeviceRow({ id: 2, disks_json: null, metric_selection: null }).disks, null)
 })
 
@@ -112,7 +127,7 @@ test('initDb adds the metric columns to an old-shape database and is idempotent'
     assert.ok((await names('devices')).includes('metric_selection'))
     for (const table of ['device_metrics_latest', 'device_metrics_history']) {
       const columns = await names(table)
-      for (const column of ['cpu_temp', 'memory_temp', 'cpu_clock', 'memory_clock', 'disks_json']) {
+      for (const column of ['cpu_temp', 'memory_temp', 'cpu_clock', 'memory_clock', 'disks_json', 'fans_json']) {
         assert.ok(columns.includes(column), `${table}.${column} should exist`)
       }
     }

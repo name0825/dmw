@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { collectLinuxDisks, collectLinuxSensors } from './linux.js'
+import { collectDarwinSensors } from './darwin.js'
 import { normalizeSelect } from './select.js'
 
 const execFileAsync = promisify(execFile)
@@ -165,22 +166,23 @@ export const collectUnixMetrics = async ({ select } = {}) => {
   const sel = normalizeSelect(select)
   const wantDisks = sel.has('disk_usage') || sel.has('disk_temp')
   const linux = os.platform() === 'linux'
-  const [cpuUsage, memoryUsage, volumes, physicalDisks] = await Promise.all([
+  const [cpuUsage, memoryUsage, volumes, physicalDisks, darwinSensors] = await Promise.all([
     sel.has('cpu_usage') ? getCpuUsage() : undefined,
     sel.has('memory_usage') ? getMemoryUsage() : undefined,
     wantDisks ? getDisks() : [],
     wantDisks && linux ? getPhysicalDisks() : [],
+    os.platform() === 'darwin' ? collectDarwinSensors({ select: sel }) : {},
   ])
 
   const metrics = {}
   if (cpuUsage !== undefined) metrics.cpuUsage = Number(cpuUsage.toFixed(1))
   if (memoryUsage !== undefined) metrics.memoryUsage = Number(memoryUsage.toFixed(1))
 
-  let sensors = {}
+  let sensors = darwinSensors
   if (linux) {
     try { sensors = collectLinuxSensors({ select: sel, disks: physicalDisks }) } catch { sensors = {} }
   }
-  for (const key of ['cpuTempC', 'memoryTempC', 'cpuClockMhz', 'memoryClockMhz']) {
+  for (const key of ['cpuTempC', 'memoryTempC', 'cpuClockMhz', 'memoryClockMhz', 'fanRpms']) {
     if (sensors[key] !== undefined) metrics[key] = sensors[key]
   }
   if (metrics.cpuClockMhz === undefined && sel.has('cpu_clock') && os.platform() !== 'darwin') {

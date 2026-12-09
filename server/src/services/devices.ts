@@ -49,7 +49,7 @@ export const handleGetDevices = async (_request: any, reply: any) => {
               device_metrics_latest.cpu_usage, device_metrics_latest.memory_usage, device_metrics_latest.disk_usage,
               device_metrics_latest.cpu_temp, device_metrics_latest.memory_temp,
               device_metrics_latest.cpu_clock, device_metrics_latest.memory_clock,
-              device_metrics_latest.disks_json
+              device_metrics_latest.disks_json, device_metrics_latest.fans_json
        FROM devices
        LEFT JOIN device_metrics_latest ON device_metrics_latest.device_id = devices.id
        ORDER BY devices.last_seen DESC`
@@ -253,6 +253,7 @@ const METRIC_COLUMNS: Record<MetricKey, string[]> = {
   disk_temp: ['disks_json'],
   cpu_clock: ['cpu_clock'],
   memory_clock: ['memory_clock'],
+  fan_speed: ['fans_json'],
 }
 
 /**

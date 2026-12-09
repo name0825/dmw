@@ -7,6 +7,7 @@ export const METRIC_KEYS = [
   'disk_temp',
   'cpu_clock',
   'memory_clock',
+  'fan_speed',
 ]
 
 export const normalizeSelect = (select) =>

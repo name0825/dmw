@@ -391,6 +391,7 @@ export const handleHeartbeat = async (request: any, reply: any) => {
       selection = parseMetricSelection(current?.metric_selection)
       const metrics = applySelection(reportedMetrics, selection)
       const disksJson = metrics.disks ? JSON.stringify(metrics.disks) : null
+      const fansJson = metrics.fanRpms ? JSON.stringify(metrics.fanRpms) : null
       const hasMetrics =
         metrics.cpuUsage !== undefined ||
         metrics.memoryUsage !== undefined ||
@@ -399,22 +400,23 @@ export const handleHeartbeat = async (request: any, reply: any) => {
         metrics.memoryTemp !== undefined ||
         metrics.cpuClock !== undefined ||
         metrics.memoryClock !== undefined ||
-        disksJson !== null
+        disksJson !== null ||
+        fansJson !== null
 
       if (hasMetrics) {
         const values = [
           metrics.cpuUsage, metrics.memoryUsage, metrics.diskUsage,
           metrics.cpuTemp, metrics.memoryTemp, metrics.cpuClock, metrics.memoryClock,
-          disksJson,
+          disksJson, fansJson,
         ]
         await tx.run(
-          'INSERT INTO device_metrics_latest (device_id, cpu_usage, memory_usage, disk_usage, cpu_temp, memory_temp, cpu_clock, memory_clock, disks_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
-          'ON CONFLICT(device_id) DO UPDATE SET cpu_usage=COALESCE(excluded.cpu_usage, cpu_usage), memory_usage=COALESCE(excluded.memory_usage, memory_usage), disk_usage=COALESCE(excluded.disk_usage, disk_usage), cpu_temp=excluded.cpu_temp, memory_temp=excluded.memory_temp, cpu_clock=excluded.cpu_clock, memory_clock=excluded.memory_clock, disks_json=COALESCE(excluded.disks_json, disks_json), updated_at=excluded.updated_at',
+          'INSERT INTO device_metrics_latest (device_id, cpu_usage, memory_usage, disk_usage, cpu_temp, memory_temp, cpu_clock, memory_clock, disks_json, fans_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+          'ON CONFLICT(device_id) DO UPDATE SET cpu_usage=COALESCE(excluded.cpu_usage, cpu_usage), memory_usage=COALESCE(excluded.memory_usage, memory_usage), disk_usage=COALESCE(excluded.disk_usage, disk_usage), cpu_temp=excluded.cpu_temp, memory_temp=excluded.memory_temp, cpu_clock=excluded.cpu_clock, memory_clock=excluded.memory_clock, disks_json=COALESCE(excluded.disks_json, disks_json), fans_json=excluded.fans_json, updated_at=excluded.updated_at',
           [deviceId, ...values, now]
         )
 
         await tx.run(
-          'INSERT INTO device_metrics_history (device_id, timestamp, cpu_usage, memory_usage, disk_usage, cpu_temp, memory_temp, cpu_clock, memory_clock, disks_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO device_metrics_history (device_id, timestamp, cpu_usage, memory_usage, disk_usage, cpu_temp, memory_temp, cpu_clock, memory_clock, disks_json, fans_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           [deviceId, now, ...values]
         )
       }

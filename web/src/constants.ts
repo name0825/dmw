@@ -9,6 +9,7 @@ export const METRIC_OPTIONS: { key: MetricKey; label: string }[] = [
   { key: 'disk_temp', label: '디스크 온도' },
   { key: 'cpu_clock', label: 'CPU 클럭' },
   { key: 'memory_clock', label: '메모리 클럭' },
+  { key: 'fan_speed', label: '팬 속도' },
 ]
 
 export const MAC_RE = /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/

@@ -62,6 +62,7 @@ export const initDb = async (db: Database): Promise<void> => {
       cpu_clock REAL,
       memory_clock REAL,
       disks_json TEXT,
+      fans_json TEXT,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE CASCADE
     );
@@ -91,6 +92,7 @@ export const initDb = async (db: Database): Promise<void> => {
       cpu_clock REAL,
       memory_clock REAL,
       disks_json TEXT,
+      fans_json TEXT,
       FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE CASCADE
     );
 
@@ -202,6 +204,7 @@ const migrateSchema = async (db: Database): Promise<void> => {
     ['cpu_clock', 'REAL'],
     ['memory_clock', 'REAL'],
     ['disks_json', 'TEXT'],
+    ['fans_json', 'TEXT'],
   ]
   for (const table of ['device_metrics_latest', 'device_metrics_history']) {
     const metricColumns = await db.all<{ name: string }[]>(`PRAGMA table_info(${table})`)
