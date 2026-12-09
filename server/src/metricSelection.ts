@@ -74,9 +74,10 @@ const sanitizeFanRpms = (value: unknown): number[] | undefined => {
   const rpms: number[] = []
   for (const item of value.slice(0, MAX_FANS)) {
     const n = finiteNumber(item)
-    if (n !== undefined && n >= 0 && n <= MAX_FAN_RPM) rpms.push(Math.round(n))
+    if (n === undefined || n < 0 || n > MAX_FAN_RPM) return undefined
+    rpms.push(Math.round(n))
   }
-  return rpms.length > 0 || value.length === 0 ? rpms : undefined
+  return rpms
 }
 
 const sanitizeDisks = (value: unknown): DiskMetric[] | undefined => {

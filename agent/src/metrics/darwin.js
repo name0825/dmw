@@ -13,6 +13,8 @@ const MAX_RPM = 20000
 const COMPILE_TIMEOUT_MS = 60000
 const RUN_TIMEOUT_MS = 5000
 const FAILURE_BACKOFF_MS = 60 * 60 * 1000
+const MAX_RUN_FAILURES = 3
+const MAX_TEMP_KEYS = 64
 
 // AppleSMC is read through IOConnectCallStructMethod selector 2 with the 80-byte
 // SMCKeyData struct; data8 selects the command (5 read bytes, 8 key by index, 9 key info).
@@ -83,7 +85,7 @@ static int read_key(uint32_t key, uint32_t *type, double *val) {
 
 static int temp_ok(double v) { return v >= 10 && v <= 110; }
 
-int main(void) {
+int main(int argc, char **argv) {
   io_service_t svc = IOServiceGetMatchingService(0, IOServiceMatching("AppleSMC"));
   if (!svc) return 1;
   kern_return_t kr = IOServiceOpen(svc, mach_task_self(), 0, &conn);
@@ -104,29 +106,45 @@ int main(void) {
 
   double best = 0;
   int found = 0;
-  const char *intel[] = {"TC0P", "TC0D", "TC0E"};
-  for (int i = 0; i < 3 && !found; i++) {
-    if (read_key(fourcc(intel[i]), &t, &v) && temp_ok(v)) {
-      best = v;
-      found = 1;
-    }
-  }
-  if (!found && read_key(fourcc("#KEY"), &t, &v) && v > 0) {
-    uint32_t count = v > 4096 ? 4096 : (uint32_t)v;
-    for (uint32_t i = 0; i < count; i++) {
-      Param in, out;
-      memset(&in, 0, sizeof(in));
-      in.data8 = 8;
-      in.data32 = i;
-      if (!call(&in, &out)) continue;
-      uint32_t key = out.key;
-      char c0 = (char)(key >> 24), c1 = (char)(key >> 16);
-      if (c0 != 'T' || (c1 != 'p' && c1 != 'e')) continue;
-      if (read_key(key, &t, &v) && t == fourcc("flt ") && temp_ok(v) && (!found || v > best)) {
+  if (argc > 1) {
+    for (int i = 1; i < argc; i++) {
+      if (strlen(argv[i]) == 4 && read_key(fourcc(argv[i]), &t, &v) && t == fourcc("flt ") && temp_ok(v) && (!found || v > best)) {
         best = v;
         found = 1;
       }
     }
+  } else {
+    const char *intel[] = {"TC0P", "TC0D", "TC0E"};
+    for (int i = 0; i < 3 && !found; i++) {
+      if (read_key(fourcc(intel[i]), &t, &v) && temp_ok(v)) {
+        best = v;
+        found = 1;
+      }
+    }
+    char keys[320];
+    size_t len = 0;
+    keys[0] = 0;
+    if (!found && read_key(fourcc("#KEY"), &t, &v) && v > 0) {
+      uint32_t count = v > 4096 ? 4096 : (uint32_t)v;
+      for (uint32_t i = 0; i < count; i++) {
+        Param in, out;
+        memset(&in, 0, sizeof(in));
+        in.data8 = 8;
+        in.data32 = i;
+        if (!call(&in, &out)) continue;
+        uint32_t key = out.key;
+        char c0 = (char)(key >> 24), c1 = (char)(key >> 16);
+        if (c0 != 'T' || (c1 != 'p' && c1 != 'e')) continue;
+        if (read_key(key, &t, &v) && t == fourcc("flt ") && temp_ok(v)) {
+          if (!found || v > best) {
+            best = v;
+            found = 1;
+          }
+          if (len + 6 <= sizeof(keys)) len += snprintf(keys + len, sizeof(keys) - len, " %c%c%c%c", c0, c1, (char)(key >> 8), (char)key);
+        }
+      }
+    }
+    if (len > 0) printf("tempkeys%s\n", keys);
   }
   if (found) printf("cputemp %.1f\n", best);
 
@@ -144,6 +162,7 @@ export const parseSmcOutput = (stdout) => {
   const result = {}
   let fanCount
   const rpms = []
+  const tempKeys = []
   for (const line of String(stdout).split('\n')) {
     const parts = line.trim().split(/\s+/)
     if (parts[0] === 'fans' && parts.length === 2) {
@@ -156,22 +175,29 @@ export const parseSmcOutput = (stdout) => {
     } else if (parts[0] === 'cputemp' && parts.length === 2) {
       const temp = Number(parts[1])
       if (Number.isFinite(temp) && temp >= 10 && temp <= 110) result.cpuTempC = Number(temp.toFixed(1))
+    } else if (parts[0] === 'tempkeys' && parts.length > 1) {
+      for (const key of parts.slice(1, MAX_TEMP_KEYS + 1)) {
+        if (/^T[pe][0-9A-Za-z]{2}$/.test(key)) tempKeys.push(key)
+      }
     }
   }
   if (fanCount === 0) result.fans = []
-  else if (fanCount > 0) {
-    const fans = rpms.slice(0, fanCount).filter((rpm) => rpm !== undefined)
-    if (fans.length > 0) result.fans = fans
-  }
+  else if (fanCount > 0 && Array.from({ length: fanCount }, (_, i) => rpms[i]).every((rpm) => rpm !== undefined)) result.fans = rpms.slice(0, fanCount)
+  if (tempKeys.length > 0) result.tempKeys = tempKeys
   return result
 }
 
 let inflight = null
 let failedAt = 0
+let runFailures = 0
+// Apple Silicon die temps are Tp*/Te* keys; enumerating #KEY is slow, so the key list found once is passed back as args.
+let tempKeys = null
 
 export const resetDarwinState = () => {
   inflight = null
   failedAt = 0
+  runFailures = 0
+  tempKeys = null
 }
 
 const removeStale = (binDir) => {
@@ -208,8 +234,22 @@ const ensureHelper = (options) => {
   const bin = path.join(options.binDir, BIN_NAME)
   if (fs.existsSync(bin)) return bin
   if (failedAt && options.now() - failedAt < FAILURE_BACKOFF_MS) return null
-  inflight ??= compileHelper(options).catch(() => null).finally(() => { inflight = null })
+  if (!inflight) {
+    const p = compileHelper(options).catch(() => null).finally(() => { if (inflight === p) inflight = null })
+    inflight = p
+  }
   return null
+}
+
+const recordRunResult = (ok, bin, now) => {
+  if (ok) {
+    runFailures = 0
+    return
+  }
+  if (++runFailures < MAX_RUN_FAILURES) return
+  runFailures = 0
+  fs.rmSync(bin, { force: true })
+  failedAt = now()
 }
 
 export const collectDarwinSensors = async ({ select, exec = execFileAsync, binDir = path.join(getStateDir(), 'bin'), now = Date.now } = {}) => {
@@ -218,8 +258,17 @@ export const collectDarwinSensors = async ({ select, exec = execFileAsync, binDi
   try {
     const bin = ensureHelper({ exec, binDir, now })
     if (!bin) return {}
-    const { stdout } = await exec(bin, [], { timeout: RUN_TIMEOUT_MS })
+    let stdout
+    try {
+      ;({ stdout } = await exec(bin, tempKeys ?? [], { timeout: RUN_TIMEOUT_MS }))
+    } catch {
+      recordRunResult(false, bin, now)
+      return {}
+    }
     const parsed = parseSmcOutput(stdout)
+    recordRunResult(parsed.fans !== undefined || parsed.cpuTempC !== undefined, bin, now)
+    if (tempKeys && parsed.cpuTempC === undefined) tempKeys = null
+    else if (!tempKeys && parsed.tempKeys) tempKeys = parsed.tempKeys
     const sensors = {}
     if (sel.has('cpu_temp') && parsed.cpuTempC !== undefined) sensors.cpuTempC = parsed.cpuTempC
     if (sel.has('fan_speed') && parsed.fans !== undefined) sensors.fanRpms = parsed.fans

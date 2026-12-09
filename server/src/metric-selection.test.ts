@@ -45,7 +45,11 @@ test('sanitizeExtraMetrics keeps valid values and drops invalid ones', () => {
 })
 
 test('sanitizeExtraMetrics sanitizes fanRpms and keeps an empty list as measured-no-fans', () => {
-  assert.deepEqual(sanitizeExtraMetrics({ fanRpms: [1850.4, -1, 'x', 30000, 0, NaN] }).fanRpms, [1850, 0])
+  assert.deepEqual(sanitizeExtraMetrics({ fanRpms: [1850.4, 0] }).fanRpms, [1850, 0])
+  assert.equal('fanRpms' in sanitizeExtraMetrics({ fanRpms: [1850, -1] }), false)
+  assert.equal('fanRpms' in sanitizeExtraMetrics({ fanRpms: [1850, 'x'] }), false)
+  assert.equal('fanRpms' in sanitizeExtraMetrics({ fanRpms: [30000, 1850] }), false)
+  assert.equal('fanRpms' in sanitizeExtraMetrics({ fanRpms: [1850, NaN, 1900] }), false)
   assert.deepEqual(sanitizeExtraMetrics({ fanRpms: [] }).fanRpms, [])
   assert.deepEqual(sanitizeExtraMetrics({ fanRpms: Array.from({ length: 12 }, () => 1000) }).fanRpms, Array(8).fill(1000))
   assert.equal('fanRpms' in sanitizeExtraMetrics({ fanRpms: ['x', -1] }), false)

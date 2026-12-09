@@ -397,9 +397,102 @@ test('parseSmcOutput reports fanless Macs as an empty fan list and omits fans on
 
 test('parseSmcOutput ignores garbage and out-of-range lines', () => {
   const out = ['fans 2', 'fan 0 99999', 'fan 1 -5', 'fan x 100', 'fan 5 100', 'cputemp nan', 'cputemp 300', 'cputemp 3', 'junk', 'fan 0 1200'].join('\n')
-  assert.deepEqual(parseSmcOutput(out), { fans: [1200] })
+  assert.deepEqual(parseSmcOutput(out), {})
+  assert.deepEqual(parseSmcOutput(out.replace('fans 2', 'fans 1')), { fans: [1200] })
   assert.deepEqual(parseSmcOutput('fans 99\nfan 0 1000\n'), {})
 })
+
+test('parseSmcOutput omits fans entirely when an index has a gap instead of shifting rpms', () => {
+  assert.deepEqual(parseSmcOutput('fans 2\nfan 1 1900\ncputemp 50.0\n'), { cpuTempC: 50 })
+  assert.deepEqual(parseSmcOutput('fans 3\nfan 0 1000\nfan 2 1200\n'), {})
+  assert.deepEqual(parseSmcOutput('fans 2\nfan 0 1000\nfan 1 1100\n'), { fans: [1000, 1100] })
+})
+
+test('parseSmcOutput reads tempkeys and drops malformed key names', () => {
+  assert.deepEqual(parseSmcOutput('tempkeys Tp01 Te05 bad Tp0\ncputemp 50.0\n'), { cpuTempC: 50, tempKeys: ['Tp01', 'Te05'] })
+  assert.deepEqual(parseSmcOutput('tempkeys\n'), {})
+})
+
+const smcExec = (run, log = []) => async (cmd, args) => {
+  log.push(cmd)
+  if (cmd === '/usr/bin/xcode-select') return { stdout: '/Library/Developer/CommandLineTools\n' }
+  if (cmd === '/usr/bin/cc') {
+    fs.writeFileSync(args[2], 'binary')
+    return { stdout: '' }
+  }
+  return run(args)
+}
+
+test('darwin sensors delete the helper after 3 consecutive run failures, back off, then recompile; success resets the count', () => withTmpAsync(async (binDir) => {
+  resetDarwinState()
+  const log = []
+  let mode = 'fail'
+  const exec = smcExec(() => {
+    if (mode === 'fail') throw new Error('killed')
+    if (mode === 'empty') return { stdout: 'garbage\n' }
+    return { stdout: 'fans 1\nfan 0 1850\n' }
+  }, log)
+  let clock = 1000
+  const options = { select: ['fan_speed'], exec, binDir, now: () => clock }
+  await collectDarwinSensors(options)
+  await settle()
+  const compiles = () => log.filter((c) => c === '/usr/bin/cc').length
+  assert.equal(compiles(), 1)
+  assert.equal(fs.readdirSync(binDir).length, 1)
+  assert.deepEqual(await collectDarwinSensors(options), {})
+  mode = 'empty'
+  assert.deepEqual(await collectDarwinSensors(options), {})
+  mode = 'ok'
+  assert.deepEqual(await collectDarwinSensors(options), { fanRpms: [1850] })
+  mode = 'fail'
+  await collectDarwinSensors(options)
+  mode = 'empty'
+  await collectDarwinSensors(options)
+  assert.equal(fs.readdirSync(binDir).length, 1)
+  mode = 'fail'
+  assert.deepEqual(await collectDarwinSensors(options), {})
+  assert.deepEqual(fs.readdirSync(binDir), [])
+  assert.deepEqual(await collectDarwinSensors(options), {})
+  await settle()
+  assert.equal(compiles(), 1)
+  clock += 60 * 60 * 1000 + 1
+  mode = 'ok'
+  assert.deepEqual(await collectDarwinSensors(options), {})
+  await settle()
+  assert.equal(compiles(), 2)
+  assert.deepEqual(await collectDarwinSensors(options), { fanRpms: [1850] })
+}))
+
+test('darwin sensors cache enumerated temp keys, pass them as args and re-enumerate when they yield no temp', () => withTmpAsync(async (binDir) => {
+  resetDarwinState()
+  const argsSeen = []
+  let keyedOutput = 'fans 1\nfan 0 1850\ncputemp 52.0\n'
+  const exec = smcExec((args) => {
+    argsSeen.push(args)
+    return { stdout: args.length === 0 ? 'fans 1\nfan 0 1850\ntempkeys Tp01 Te05\ncputemp 50.0\n' : keyedOutput }
+  })
+  const options = { select: ['fan_speed', 'cpu_temp'], exec, binDir }
+  await collectDarwinSensors(options)
+  await settle()
+  assert.deepEqual(await collectDarwinSensors(options), { cpuTempC: 50, fanRpms: [1850] })
+  assert.deepEqual(await collectDarwinSensors(options), { cpuTempC: 52, fanRpms: [1850] })
+  keyedOutput = 'fans 1\nfan 0 1850\n'
+  assert.deepEqual(await collectDarwinSensors(options), { fanRpms: [1850] })
+  assert.deepEqual(await collectDarwinSensors(options), { cpuTempC: 50, fanRpms: [1850] })
+  assert.deepEqual(argsSeen, [[], ['Tp01', 'Te05'], ['Tp01', 'Te05'], []])
+}))
+
+test('darwin sensors skip cc when xcode-select reports no developer directory', () => withTmpAsync(async (binDir) => {
+  resetDarwinState()
+  const cmds = []
+  const exec = async (cmd) => {
+    cmds.push(cmd)
+    return { stdout: '' }
+  }
+  assert.deepEqual(await collectDarwinSensors({ select: ['cpu_temp'], exec, binDir, now: () => 1000 }), {})
+  await settle()
+  assert.deepEqual(cmds, ['/usr/bin/xcode-select'])
+}))
 
 test('darwin sensors do no work unless fan_speed or cpu_temp is selected', async () => {
   resetDarwinState()
