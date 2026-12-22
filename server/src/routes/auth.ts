@@ -164,6 +164,11 @@ export const handleRefresh = async (request: any, reply: any) => {
     if (!revokedMatch) return { status: 'invalid' as const }
     if (new Date(revokedMatch.expires_at).getTime() < Date.now()) return { status: 'expired' as const }
 
+    // 회전된 적이 없거나 (로그아웃, 일괄 폐기) 체인이 이미 모두 폐기된 토큰은 거절만 한다.
+    // 이를 탈취로 보면 다른 기기의 낡은 쿠키가 새로 로그인한 세션까지 죽인다.
+    const tip = await findLiveRotationTip(revokedMatch, tx)
+    if (!tip) return { status: 'invalid' as const }
+
     // 폐기된 토큰의 재제시라고 곧바로 탈취로 보면, 같은 쿠키를 든 정상 요청 2 건
     // (탭 2 개의 동시 refresh, 클라이언트 재시도) 이 전체 세션 무효화를 유발한다.
     // 그래서 회전 직후 REFRESH_REUSE_GRACE_MS 안의 재제시는 정당한 중복 요청으로 보고,
@@ -171,9 +176,6 @@ export const handleRefresh = async (request: any, reply: any) => {
     // revoked_at 이 없는 구 스키마 행은 유예 대상이 아니므로 재사용으로 처리된다.
     const revokedAt = revokedMatch.revoked_at ? new Date(revokedMatch.revoked_at).getTime() : 0
     if (Date.now() - revokedAt <= REFRESH_REUSE_GRACE_MS) {
-      const tip = await findLiveRotationTip(revokedMatch, tx)
-      // 체인이 이미 모두 폐기됐으면 (로그아웃 직후, 앞선 탐지 이후) 재발급 없이 거절만 한다.
-      if (!tip) return { status: 'invalid' as const }
       return await rotateRefreshToken(tip, tx)
     }
 
@@ -195,6 +197,7 @@ export const handleRefresh = async (request: any, reply: any) => {
   }
 
   if (outcome.status === 'invalid') {
+    reply.clearCookie('refreshToken')
     reply.code(401).send({ message: 'Invalid refresh token' })
     return
   }
@@ -230,6 +233,9 @@ export const handleLogout = async (_request: any, reply: any) => {
       const revokedMatch =
         revokedCandidate && new Date(revokedCandidate.expires_at).getTime() >= Date.now() ? revokedCandidate : null
 
+      const liveToken = matched || (revokedMatch ? await findLiveRotationTip(revokedMatch, tx) : null)
+      if (!liveToken) return { status: 'noop' as const }
+
       if (revokedMatch) {
         const revokedAt = revokedMatch.revoked_at ? new Date(revokedMatch.revoked_at).getTime() : 0
         if (Date.now() - revokedAt > REFRESH_REUSE_GRACE_MS) {
@@ -238,9 +244,6 @@ export const handleLogout = async (_request: any, reply: any) => {
           return { status: 'reused' as const, userId: revokedMatch.user_id, revokedCount }
         }
       }
-
-      const liveToken = matched || (revokedMatch ? await findLiveRotationTip(revokedMatch, tx) : null)
-      if (!liveToken) return { status: 'noop' as const }
 
       await revokeRefreshToken(liveToken.id, tx)
       await bumpTokenVersion(liveToken.user_id, tx)

@@ -64,6 +64,9 @@ export const initDb = async (db: Database): Promise<void> => {
       disks_json TEXT,
       fans_json TEXT,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      cpu_usage_at TEXT,
+      memory_usage_at TEXT,
+      disk_usage_at TEXT,
       FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE CASCADE
     );
 
@@ -212,6 +215,13 @@ const migrateSchema = async (db: Database): Promise<void> => {
       if (!metricColumns.some((existing) => existing.name === column)) {
         await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`)
       }
+    }
+  }
+
+  const latestColumns = await db.all<{ name: string }[]>('PRAGMA table_info(device_metrics_latest)')
+  for (const column of ['cpu_usage_at', 'memory_usage_at', 'disk_usage_at']) {
+    if (!latestColumns.some((existing) => existing.name === column)) {
+      await db.exec(`ALTER TABLE device_metrics_latest ADD COLUMN ${column} TEXT`)
     }
   }
 

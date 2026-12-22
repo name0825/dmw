@@ -91,6 +91,15 @@ test('unpair revokes the key and rejects every later heartbeat', async () => {
   assert.deepEqual(heartbeatReply.body, { message: 'Invalid or missing API key' })
 })
 
+test('a heartbeat without a presented key gets a different 401 message', async () => {
+  for (const authorization of [undefined, 'Basic abc']) {
+    const heartbeatReply = reply()
+    await handleHeartbeat({ headers: { authorization }, body: {} }, heartbeatReply)
+    assert.equal(heartbeatReply.status, 401)
+    assert.deepEqual(heartbeatReply.body, { message: 'Missing API key' })
+  }
+})
+
 test('unpair removes the latest metrics row of the device', async () => {
   const apiKey = 'metrics-agent-key-1234567890'
   const deviceId = await seedPairedDevice(apiKey)

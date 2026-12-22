@@ -34,6 +34,9 @@ const readExisting = async (keyPath: string): Promise<string | null> => {
         }
       }
     }
+    if (utils.parseKey(privateKey) instanceof Error) {
+      throw new Error(`SSH server key ${keyPath} is not a valid private key; move it aside so a new one can be generated`)
+    }
     return privateKey
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
@@ -46,7 +49,11 @@ const loadOrCreate = async (keyPath: string): Promise<string> => {
   if (existing !== null) return existing
 
   await fs.mkdir(path.dirname(keyPath), { recursive: true, mode: 0o700 })
-  const { private: privateKey } = utils.generateKeyPairSync('ed25519')
+  // ssh2 는 ed25519 공개키의 선행 0x00 바이트를 잘라내 약 1/256 확률로 깨진 키를 만든다.
+  let privateKey: string
+  do {
+    privateKey = utils.generateKeyPairSync('ed25519').private
+  } while (utils.parseKey(privateKey) instanceof Error)
   const tempPath = `${keyPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
   try {
     await fs.writeFile(tempPath, privateKey, { encoding: 'utf8', mode: 0o600, flag: 'wx' })

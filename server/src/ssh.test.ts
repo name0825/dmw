@@ -40,6 +40,32 @@ test('concurrent first calls to ensureServerKey converge on a single key', async
   assert.equal(fs.readFileSync(keyPath, 'utf8'), keys[0])
 })
 
+test('ensureServerKey regenerates when ssh2 produces a key it cannot parse', async (t) => {
+  const { default: ssh2 } = await import('ssh2')
+  const keyPath = path.join(workDirectory, 'malformed', 'dmw_ed25519')
+  const generate = ssh2.utils.generateKeyPairSync
+  let calls = 0
+  t.mock.method(ssh2.utils, 'generateKeyPairSync', (type: 'ed25519') =>
+    ++calls === 1 ? { private: 'malformed', public: 'malformed' } : generate(type),
+  )
+
+  const key = await ensureServerKey(keyPath)
+  assert.ok(calls >= 2)
+  assert.ok(!(ssh2.utils.parseKey(key) instanceof Error))
+  assert.equal(fs.readFileSync(keyPath, 'utf8'), key)
+})
+
+test('ensureServerKey refuses an unparseable existing key without replacing or echoing it', async () => {
+  const keyPath = path.join(workDirectory, 'broken-key')
+  fs.writeFileSync(keyPath, 'not-a-key-marker', { mode: 0o600 })
+  await assert.rejects(ensureServerKey(keyPath), (error: Error) => {
+    assert.ok(error.message.includes(keyPath))
+    assert.ok(!error.message.includes('not-a-key-marker'))
+    return true
+  })
+  assert.equal(fs.readFileSync(keyPath, 'utf8'), 'not-a-key-marker')
+})
+
 test('createOutputBuffer stops at the byte limit and reports truncation', () => {
   const buffer = createOutputBuffer(10)
   buffer.push(Buffer.from('12345'))

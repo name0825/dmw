@@ -385,3 +385,35 @@ test('a device goes OFFLINE after more than 60 seconds without a heartbeat, then
     await app.close()
   }
 })
+
+test('usage timestamps move only for the values a heartbeat reports', async () => {
+  const app = buildApp()
+  try {
+    const apiKey = 'usage-at-agent-key-1234567890'
+    const deviceId = await seedPairedDevice(apiKey)
+    const send = (payload?: Record<string, unknown>) => app.inject({
+      method: 'POST',
+      url: '/agent/heartbeat',
+      headers: { authorization: `Bearer ${apiKey}` },
+      payload,
+    })
+    const read = () => getDb().get('SELECT cpu_usage_at, memory_usage_at, disk_usage_at FROM device_metrics_latest WHERE device_id = ?', [deviceId])
+
+    await send({ cpuUsage: 10, memoryUsage: 20 })
+    const first = await read()
+    assert.ok(first.cpu_usage_at)
+    assert.ok(first.memory_usage_at)
+    assert.equal(first.disk_usage_at, null)
+
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await send({ cpuUsage: 11 })
+    const second = await read()
+    assert.notEqual(second.cpu_usage_at, first.cpu_usage_at)
+    assert.equal(second.memory_usage_at, first.memory_usage_at)
+
+    await send()
+    assert.deepEqual(await read(), second)
+  } finally {
+    await app.close()
+  }
+})

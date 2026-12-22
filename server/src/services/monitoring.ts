@@ -3,7 +3,7 @@ import { evaluateAlerts, evaluateOfflineAlert, type DeviceAlert } from '../alert
 import { notifyAlerts, saveAlertsToDb } from './notifications.js'
 import { broadcastState } from './ws.js'
 import { evaluateDeviceStatus } from '../deviceStatus.js'
-import { AGENT_UPDATE_STALE_MS, AGENT_UPDATE_TIMEOUT_MESSAGE, ALERT_COOLDOWN_MS, ALERT_RETENTION_MS, STATUS_ONLINE, STATUS_OFFLINE, STATUS_WAKE_TIMEOUT } from '../config/constants.js'
+import { AGENT_UPDATE_STALE_MS, AGENT_UPDATE_TIMEOUT_MESSAGE, ALERT_COOLDOWN_MS, ALERT_RETENTION_MS, HOST_SLEEP_GAP_MS, METRIC_STALE_MS, RESUME_GRACE_MS, STATUS_ONLINE, STATUS_OFFLINE, STATUS_WAKE_TIMEOUT } from '../config/constants.js'
 
 // Store timestamps of last sent alerts to prevent spamming.
 // 프로세스 메모리에만 저장되므로 서버 재시작 시 초기화됨.
@@ -82,6 +82,22 @@ const recordAlertCooldown =(alerts: DeviceAlert[]) => {
   }
 }
 
+// 스케줄러가 시작됐거나 호스트가 절전에서 깨어난 시각. 스케줄러가 없으면 null.
+let resumedAt: number | null = null
+let lastTickAt = 0
+
+export const markSchedulerTick = (now: number = Date.now()) => {
+  // 시계가 뒤로 가면 유예가 끝없이 이어질 수 있으므로 지금부터 다시 센다.
+  if (resumedAt === null || now < lastTickAt || now - lastTickAt > HOST_SLEEP_GAP_MS) resumedAt = now
+  lastTickAt = now
+}
+
+// 서버가 꺼져 있던 동안 heartbeat 를 못 받은 기기는 에이전트가 백오프 중일 수 있다.
+const isAwaitingReconnect = (device: any, now: Date) =>
+  resumedAt !== null &&
+  now.getTime() - resumedAt < RESUME_GRACE_MS &&
+  Date.parse(device.last_seen ?? device.updated_at) < resumedAt
+
 const updateDeviceStatuses = async (tx: any, now: Date = new Date()) => {
   const devices = await tx.all(
     'SELECT * FROM devices WHERE status IN (?, ?, ?) ORDER BY id DESC',
@@ -91,6 +107,7 @@ const updateDeviceStatuses = async (tx: any, now: Date = new Date()) => {
 
   for (const device of devices) {
     const nextStatus = evaluateDeviceStatus(device, now)
+    if (device.status === STATUS_ONLINE && nextStatus === STATUS_OFFLINE && isAwaitingReconnect(device, now)) continue
     if (nextStatus !== device.status) {
       await tx.run(
         'UPDATE devices SET status = ?, updated_at = ? WHERE id = ?',
@@ -116,10 +133,10 @@ const expireStaleUpdates = async (tx: any, now: Date = new Date()) => {
  * 백그라운드에서 주기적으로 실행되며, last_seen 와 updated_at 를 기반으로
  * 기기 상태를 평가하고 DB 에 갱신함.
  */
-export const updateOfflineStates = async () => {
+export const updateOfflineStates = async (now: Date = new Date()) => {
   const transitions = await withTransaction(async (tx) => {
     await expireStaleUpdates(tx)
-    return updateDeviceStatuses(tx)
+    return updateDeviceStatuses(tx, now)
   })
   const offlineAlerts = applyAlertCooldown(transitions.flatMap(({ device, previousStatus }) =>
     evaluateOfflineAlert(device, previousStatus),
@@ -160,11 +177,18 @@ export const updateOfflineStates = async () => {
  */
 export const monitorAlerts = async () => {
   const devices = await getDb().all(
-    'SELECT d.*, m.cpu_usage, m.memory_usage, m.disk_usage FROM devices d JOIN device_metrics_latest m ON m.device_id = d.id WHERE d.status = ? AND d.agent_paired = 1 ORDER BY d.id DESC',
+    'SELECT d.*, m.cpu_usage, m.memory_usage, m.disk_usage, m.cpu_usage_at, m.memory_usage_at, m.disk_usage_at FROM devices d JOIN device_metrics_latest m ON m.device_id = d.id WHERE d.status = ? AND d.agent_paired = 1 ORDER BY d.id DESC',
     [STATUS_ONLINE],
   )
 
-  const alerts = devices.flatMap((device: any) => evaluateAlerts(device))
+  const staleBefore = Date.now() - METRIC_STALE_MS
+  const fresh = (value: number | null, at: string | null) => (at && Date.parse(at) >= staleBefore ? value : null)
+  const alerts = devices.flatMap((device: any) => evaluateAlerts({
+    ...device,
+    cpu_usage: fresh(device.cpu_usage, device.cpu_usage_at),
+    memory_usage: fresh(device.memory_usage, device.memory_usage_at),
+    disk_usage: fresh(device.disk_usage, device.disk_usage_at),
+  }))
 
   // 냉각 기간 적용
   const filteredAlerts = applyAlertCooldown(alerts)

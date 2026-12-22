@@ -176,6 +176,63 @@ test('logout invalidates the refresh token so it cannot be reused', async () => 
   }
 })
 
+const loginCookie = async (app: any): Promise<string> =>
+  getRefreshCookie(
+    await app.inject({ method: 'POST', url: '/auth/login', payload: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD } }),
+  )
+
+const refreshWith = (app: any, token: string) =>
+  app.inject({ method: 'POST', url: '/auth/refresh', cookies: { refreshToken: token } })
+
+const ageRevokedTokens = () =>
+  getDb().run('UPDATE refresh_tokens SET revoked_at = ? WHERE revoked = 1', [new Date(Date.now() - 60_000).toISOString()])
+
+test('dead refresh cookies are rejected without revoking sessions created afterwards', async () => {
+  const app = await buildApp()
+  try {
+    const firstA = await loginCookie(app)
+    const oldB = await loginCookie(app)
+    assert.equal((await refreshWith(app, firstA)).statusCode, 200)
+    await ageRevokedTokens()
+    assert.equal((await refreshWith(app, firstA)).statusCode, 401)
+
+    const newA = await loginCookie(app)
+    await loginCookie(app)
+    await ageRevokedTokens()
+
+    for (const dead of [oldB, firstA]) {
+      const refresh = await refreshWith(app, dead)
+      assert.equal(refresh.statusCode, 401)
+      const cleared = refresh.cookies.find((c: any) => c.name === 'refreshToken')
+      assert.equal(cleared?.value, '')
+      assert.equal(cleared?.path, '/')
+      const logout = await app.inject({ method: 'POST', url: '/auth/logout', cookies: { refreshToken: dead } })
+      assert.equal(logout.statusCode, 200)
+    }
+
+    assert.equal((await refreshWith(app, newA)).statusCode, 200)
+  } finally {
+    await app.close()
+  }
+})
+
+test('reuse of a rotated token still revokes everything when its chain is longer than 10', async () => {
+  const app = await buildApp()
+  try {
+    const first = await loginCookie(app)
+    let latest = first
+    for (let i = 0; i < 12; i += 1) latest = getRefreshCookie(await refreshWith(app, latest))
+    const other = await loginCookie(app)
+    await ageRevokedTokens()
+
+    assert.equal((await refreshWith(app, first)).statusCode, 401)
+    assert.equal((await refreshWith(app, latest)).statusCode, 401)
+    assert.equal((await refreshWith(app, other)).statusCode, 401)
+  } finally {
+    await app.close()
+  }
+})
+
 test('an invalid access token is rejected on a protected route', async () => {
   const app = await buildApp()
   try {

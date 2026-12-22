@@ -1,7 +1,32 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
+import fs from 'node:fs'
+import dotenv from 'dotenv'
+
 import { validateRuntimeConfig } from './config.js'
+
+test('production rejects every non-empty ADMIN_PASSWORD shipped in the example env files', () => {
+  const previous = { ...process.env }
+
+  try {
+    process.env.NODE_ENV = 'production'
+    process.env.JWT_SECRET = 'a-real-production-secret-that-is-long-enough'
+    process.env.CORS_ORIGIN = 'https://example.com'
+
+    for (const file of ['../../.env.example', '../.env.example', '../.env.production.example']) {
+      const example = dotenv.parse(fs.readFileSync(new URL(file, import.meta.url))).ADMIN_PASSWORD
+      if (!example) continue
+      process.env.ADMIN_PASSWORD = example
+      assert.throws(() => validateRuntimeConfig(), /ADMIN_PASSWORD must be set/, file)
+    }
+  } finally {
+    for (const name of ['NODE_ENV', 'JWT_SECRET', 'CORS_ORIGIN', 'ADMIN_PASSWORD']) {
+      if (previous[name] === undefined) delete process.env[name]
+      else process.env[name] = previous[name]
+    }
+  }
+})
 
 test('production requires non-default secrets', () => {
   const previousNodeEnv = process.env.NODE_ENV

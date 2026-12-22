@@ -305,7 +305,8 @@ export const handleHeartbeat = async (request: any, reply: any) => {
   const authHeader = request.headers.authorization || ''
   const agentKey = extractApiKey(authHeader)
   if (!agentKey) {
-    reply.code(401).send({ message: 'Invalid or missing API key' })
+    // 에이전트는 'Invalid or missing API key' 를 받으면 자격 증명을 지운다. 프록시가 헤더를 떼어낸 경우는 달라야 한다.
+    reply.code(401).send({ message: 'Missing API key' })
     return
   }
 
@@ -410,9 +411,12 @@ export const handleHeartbeat = async (request: any, reply: any) => {
           disksJson, fansJson,
         ]
         await tx.run(
-          'INSERT INTO device_metrics_latest (device_id, cpu_usage, memory_usage, disk_usage, cpu_temp, memory_temp, cpu_clock, memory_clock, disks_json, fans_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
-          'ON CONFLICT(device_id) DO UPDATE SET cpu_usage=COALESCE(excluded.cpu_usage, cpu_usage), memory_usage=COALESCE(excluded.memory_usage, memory_usage), disk_usage=COALESCE(excluded.disk_usage, disk_usage), cpu_temp=excluded.cpu_temp, memory_temp=excluded.memory_temp, cpu_clock=excluded.cpu_clock, memory_clock=excluded.memory_clock, disks_json=COALESCE(excluded.disks_json, disks_json), fans_json=excluded.fans_json, updated_at=excluded.updated_at',
-          [deviceId, ...values, now]
+          'INSERT INTO device_metrics_latest (device_id, cpu_usage, memory_usage, disk_usage, cpu_temp, memory_temp, cpu_clock, memory_clock, disks_json, fans_json, updated_at, cpu_usage_at, memory_usage_at, disk_usage_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+          'ON CONFLICT(device_id) DO UPDATE SET cpu_usage=COALESCE(excluded.cpu_usage, cpu_usage), memory_usage=COALESCE(excluded.memory_usage, memory_usage), disk_usage=COALESCE(excluded.disk_usage, disk_usage), cpu_temp=excluded.cpu_temp, memory_temp=excluded.memory_temp, cpu_clock=excluded.cpu_clock, memory_clock=excluded.memory_clock, disks_json=COALESCE(excluded.disks_json, disks_json), fans_json=excluded.fans_json, updated_at=excluded.updated_at, cpu_usage_at=COALESCE(excluded.cpu_usage_at, cpu_usage_at), memory_usage_at=COALESCE(excluded.memory_usage_at, memory_usage_at), disk_usage_at=COALESCE(excluded.disk_usage_at, disk_usage_at)',
+          [
+            deviceId, ...values, now,
+            ...[metrics.cpuUsage, metrics.memoryUsage, metrics.diskUsage].map((usage) => (usage === undefined || usage === null ? null : now)),
+          ]
         )
 
         await tx.run(

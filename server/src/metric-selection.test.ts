@@ -129,6 +129,9 @@ test('initDb adds the metric columns to an old-shape database and is idempotent'
 
     const names = async (table: string) => (await db.all(`PRAGMA table_info(${table})`)).map((column: any) => column.name)
     assert.ok((await names('devices')).includes('metric_selection'))
+    for (const column of ['cpu_usage_at', 'memory_usage_at', 'disk_usage_at']) {
+      assert.ok((await names('device_metrics_latest')).includes(column), `device_metrics_latest.${column} should exist`)
+    }
     for (const table of ['device_metrics_latest', 'device_metrics_history']) {
       const columns = await names(table)
       for (const column of ['cpu_temp', 'memory_temp', 'cpu_clock', 'memory_clock', 'disks_json', 'fans_json']) {

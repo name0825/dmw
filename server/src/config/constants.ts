@@ -62,6 +62,15 @@ export const STATUS_WAKE_TIMEOUT = 'WAKE_TIMEOUT'
 /** Time interval for monitoring updates — 10 seconds in milliseconds. */
 export const MONITOR_INTERVAL_MS = 10 * 1000
 
+/** 틱 간격이 이보다 벌어지면 호스트가 절전했던 것으로 본다. */
+export const HOST_SLEEP_GAP_MS = 60 * 1000
+
+/** 서버 재개 후 OFFLINE 판정 유예 — 에이전트 백오프 상한(5 분) + 지터(10%)를 덮는다. */
+export const RESUME_GRACE_MS = 6 * 60 * 1000
+
+/** 이보다 오래 전에 보고된 사용률은 알림 평가에서 제외한다. */
+export const METRIC_STALE_MS = 60 * 1000
+
 /** Cooldown period for alert notifications — 5 minutes in milliseconds. */
 export const ALERT_COOLDOWN_MS = 5 * 60 * 1000
 

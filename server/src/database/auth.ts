@@ -145,15 +145,17 @@ export const revokeRefreshToken = async (
  */
 export const findLiveRotationTip = async (row: any, db: any = getDb()) => {
   let current = row
-  // 체인 손상 시 무한 루프를 막기 위한 상한. 정상 흐름에서는 1~2 홉이면 끝난다.
-  for (let hop = 0; hop < 10; hop += 1) {
-    if (!current.revoked) return current
-    if (!current.replaced_by) return null
+  // 탈취 판정에 쓰이므로 홉 수를 제한하지 않는다 (긴 체인을 죽은 것으로 보면 탐지를 놓친다).
+  // 손상된 체인의 순환은 방문 기록으로 끊는다.
+  const visited = new Set<number>()
+  while (current.revoked) {
+    if (!current.replaced_by || visited.has(current.id)) return null
+    visited.add(current.id)
     const next = await db.get('SELECT * FROM refresh_tokens WHERE id = ?', [current.replaced_by])
     if (!next) return null
     current = next
   }
-  return null
+  return current
 }
 
 /**
