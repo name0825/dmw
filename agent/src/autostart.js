@@ -4,6 +4,24 @@ import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { getStateDir, readState, writeState } from './credentials.js'
 
+// Homebrew의 Cellar 경로는 node 업그레이드 때 삭제되므로 opt/bin 링크를 쓴다.
+// 함수 소스가 launcher.cjs에 그대로 삽입되므로 fs 외의 모듈에 의존하지 않는다.
+export const stableNodePath = (execPath = process.execPath, fsImpl = fs) => {
+  const match = /^(.*)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/.exec(execPath)
+  if (!match) return execPath
+  const candidates = [`${match[1]}/opt/${match[2]}/bin/node`, `${match[1]}/bin/node`]
+  const real = (file) => { try { return fsImpl.realpathSync(file) } catch { return null } }
+  const target = real(execPath)
+  return candidates.find((file) => target ? real(file) === target : fsImpl.existsSync(file)) ?? execPath
+}
+
+// 자동실행 항목은 brew cleanup 뒤에도 남아야 하므로, opt 링크가 다른 버전을 가리켜도 우선한다.
+export const autostartNodePath = (execPath = process.execPath, fsImpl = fs) => {
+  const match = /^(.*)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/.exec(execPath)
+  const opt = match && `${match[1]}/opt/${match[2]}/bin/node`
+  return opt && fsImpl.existsSync(opt) ? opt : stableNodePath(execPath, fsImpl)
+}
+
 export const installLauncher = () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
   const state = getStateDir()
@@ -28,6 +46,7 @@ const base = Number(process.env.DMW_RESTART_DELAY_MS) || 1000;
 const read = name => { try { return JSON.parse(fs.readFileSync(path.join(state, name), 'utf8')) } catch { return null } };
 const write = (name, value) => { const file = path.join(state, name); fs.writeFileSync(file + '.tmp', JSON.stringify(value)); fs.renameSync(file + '.tmp', file) };
 let failures = 0, failedVersion = null, child = null, timer = null, stopping = false;
+const stableNodePath = ${stableNodePath.toString()};
 const rollback = active => {
   try {
     write('rollback.json', { version: active.version });
@@ -54,7 +73,7 @@ function start() {
     if (current && current.pending && current.version === startedVersion && failures >= 3) { rollback(current); failures = 0; start(); return }
     timer = setTimeout(start, Math.min(base * 2 ** (failures - 1), 60000));
   };
-  child = spawn(process.execPath, [entry, '--background'], { stdio: 'inherit', env: process.env, windowsHide: true });
+  child = spawn(stableNodePath(), [entry, '--background'], { stdio: 'inherit', env: process.env, windowsHide: true });
   child.on('error', error => { console.error(error); finish(null) });
   child.on('exit', finish);
 }
@@ -65,7 +84,7 @@ start();
   return launcher
 }
 const xml = (value) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
-export const autostartEntry = ({ platform = process.platform, home = os.homedir(), appData = process.env.APPDATA, node = process.execPath, launcher }) => {
+export const autostartEntry = ({ platform = process.platform, home = os.homedir(), appData = process.env.APPDATA, node = autostartNodePath(), launcher }) => {
   if (platform === 'win32') {
     if (!appData) throw new Error('APPDATA가 없어 자동실행을 등록할 수 없습니다.')
     const quote = (value) => `"${value.replaceAll('"', '""')}"`

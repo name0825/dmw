@@ -9,8 +9,11 @@ import { pairWithServer, sendHeartbeat, unpairFromServer } from './client.js'
 import { collectMetrics, parseCollectSelection } from './metrics/index.js'
 import { sleep, computeBackoffDelay } from './retry.js'
 import { HttpError } from './http.js'
-import { configureAutostart, ensureAutostart, installLauncher } from './autostart.js'
+import { configureAutostart, ensureAutostart, installLauncher, stableNodePath } from './autostart.js'
 import { checkForUpdate, confirmActiveVersion } from './update.js'
+
+// server/src/services/agent.ts의 heartbeat 거부 응답. 그 외 401/403(프록시·WAF)은 일시 실패로 본다.
+const REVOKED_RESPONSES = ['401: Invalid or missing API key', '403: Device is not paired']
 
 const HELP_TEXT = `dmw-agent - DMW 장치 관리 에이전트
 
@@ -151,7 +154,7 @@ const runHeartbeatLoop = async (intervalMs, noUpdate) => {
           consecutiveFailures = 0
           nextDelay = intervalMs
         } catch (error) {
-          if (error instanceof HttpError && [401, 403].includes(error.status)) {
+          if (error instanceof HttpError && REVOKED_RESPONSES.includes(error.message)) {
             const release = acquireLock('pairing')
             if (release) {
               try { clearCredentials(credentials) } catch (clearError) { console.warn(`[heartbeat] 로컬 인증 정보 삭제 실패: ${clearError.message}`) } finally { release() }
@@ -183,7 +186,7 @@ const main = async () => {
   const active = readState('active.json')?.version
   const entry = active && /^\d+\.\d+\.\d+$/.test(active) ? path.join(state, 'versions', active, 'src/index.js') : null
   if (entry && fs.existsSync(entry) && path.resolve(entry) !== path.resolve(fileURLToPath(import.meta.url))) {
-    const child = spawn(process.execPath, [entry, ...process.argv.slice(2)], { stdio: 'inherit', env: process.env })
+    const child = spawn(stableNodePath(), [entry,...process.argv.slice(2)], { stdio: 'inherit', env: process.env })
     child.on('error', (error) => { console.error(error.message); process.exitCode = 1 })
     await new Promise((resolve) => child.on('exit', (code) => { process.exitCode = code ?? 1; resolve() }))
     return
@@ -219,7 +222,7 @@ const main = async () => {
   await runHeartbeatLoop(interval, args.noUpdate)
   if (process.exitCode === 75 && !process.env.DMW_LAUNCHER) {
     process.exitCode = 0
-    const child = spawn(process.execPath, [path.join(state, 'launcher.cjs')], { stdio: 'inherit', env: process.env })
+    const child = spawn(stableNodePath(), [path.join(state, 'launcher.cjs')], { stdio: 'inherit', env: process.env })
     child.on('error', (error) => { console.error(error.message); process.exitCode = 1 })
     await new Promise((resolve) => child.on('exit', (code) => { process.exitCode = code ?? 1; resolve() }))
   }

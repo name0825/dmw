@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { promisify } from 'node:util'
 
 import { buildPsScript, parseWindowsOutput, collectWindowsMetrics } from '../src/metrics/windows.js'
-import { parseDfDisks, parseLsblkDisks } from '../src/metrics/unix.js'
+import { parseDfDisks, parseLsblkDisks, parseHdiutilInfo } from '../src/metrics/unix.js'
 import { collectLinuxDisks, collectLinuxSensors, parseSmbiosType17, diskBaseName } from '../src/metrics/linux.js'
 import { METRIC_KEYS, normalizeSelect, parseCollectSelection } from '../src/metrics/select.js'
 import { collectMetrics } from '../src/metrics/index.js'
@@ -570,4 +570,98 @@ test('darwin sensors compile once, cache the binary, honor selection and remove 
 test('SMC helper source keeps the 80-byte struct assertion and read commands', () => {
   assert.ok(SMC_SOURCE.includes('sizeof(Param) == 80'))
   assert.ok(SMC_SOURCE.includes('IOConnectCallStructMethod(conn, 2,'))
+})
+
+const HDIUTIL_OUTPUT = [
+  'framework       : 628.80.3',
+  '================================================',
+  'image-path      : /Users/a/Downloads/Installer.dmg',
+  'blocksize       : 512',
+  '/dev/disk4\tGUID_partition_scheme\t',
+  '/dev/disk4s1\tApple_HFS\t/Volumes/My Installer',
+  '================================================',
+  'image-path      : /Users/a/Downloads/Apfs.dmg',
+  '/dev/disk6\tGUID_partition_scheme\t',
+  '/dev/disk6s1\tApple_APFS\t',
+  '/dev/disk7\tEF57347C-0000-11AA-AA11-00306543ECAC\t',
+  '/dev/disk7s1\t41504653-0000-11AA-AA11-00306543ECAC\t/Volumes/Apfs',
+  '',
+].join('\n')
+
+const DF_IMAGES_OUTPUT = [
+  'Filesystem   1024-blocks      Used Available Capacity Mounted on',
+  '/dev/disk3s5    500000000 300000000 200000000    60% /System/Volumes/Data',
+  '/dev/disk4s1       100000    100000         0   100% /Volumes/My Installer',
+  '/dev/disk7s1       100000    100000         0   100% /Volumes/Apfs',
+  '/dev/disk40s1     1000000    500000    500000    50% /Volumes/External',
+].join('\n')
+
+test('hdiutil parsing collects image base disks and mount points', () => {
+  const { disks, mounts } = parseHdiutilInfo(HDIUTIL_OUTPUT)
+  assert.deepEqual([...disks], ['disk4', 'disk6', 'disk7'])
+  assert.deepEqual([...mounts], ['/Volumes/My Installer', '/Volumes/Apfs'])
+})
+
+test('df parsing on macOS drops disk image volumes but never the Data volume', () => {
+  assert.deepEqual(parseDfDisks(DF_IMAGES_OUTPUT, 'darwin', parseHdiutilInfo(HDIUTIL_OUTPUT)).map((d) => d.name), ['/System/Volumes/Data', '/Volumes/External'])
+  const listsData = parseHdiutilInfo('/dev/disk3s5\tApple_APFS\t/System/Volumes/Data')
+  assert.equal(parseDfDisks(DF_IMAGES_OUTPUT, 'darwin', listsData)[0].name, '/System/Volumes/Data')
+})
+
+for (const [label, hdiutil, expected] of [
+  ['excludes disk images', () => ({ stdout: HDIUTIL_OUTPUT }), 60],
+  ['excludes nothing when hdiutil fails', () => { throw new Error('timeout') }, 100],
+]) {
+  test(`macOS collector ${label}`, async (t) => {
+    const exec = () => { throw new Error('unexpected callback invocation') }
+    exec[promisify.custom] = async (command) => {
+      if (command === 'hdiutil') return hdiutil()
+      assert.equal(command, 'df')
+      return { stdout: DF_IMAGES_OUTPUT }
+    }
+    const originalExecFile = childProcess.execFile
+    childProcess.execFile = exec
+    t.mock.method(os, 'platform', () => 'darwin')
+    syncBuiltinESMExports()
+    try {
+      const { collectUnixMetrics } = await import(`../src/metrics/unix.js?images-${expected}`)
+      assert.equal((await collectUnixMetrics({ select: ['disk_usage'] })).diskUsage, expected)
+    } finally {
+      childProcess.execFile = originalExecFile
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+    }
+  })
+}
+
+test('windows collect keeps finished lines on timeout and drops the cut-off last line', async (t) => {
+  t.mock.method(console, 'warn', () => {})
+  const exec = async () => {
+    throw Object.assign(new Error('timeout'), { stdout: `Cpu : 20\r\nFreeMem : 250\r\nTotalMem : 1000\r\nDisk : C:|${100 * GiB}|${400 * GiB}|\r\nDisksDone : 1\r\nCpuClock : 32` })
+  }
+  assert.deepEqual(await collectWindowsMetrics({ exec, select: ['cpu_usage', 'memory_usage', 'disk_usage', 'cpu_clock'] }), {
+    cpuUsage: 20,
+    memoryUsage: 75,
+    diskUsage: 75,
+    disks: [{ name: 'C:', usage: 75 }],
+  })
+})
+
+test('windows script reads usage metrics before the slow optional sensors', () => {
+  const script = buildPsScript(METRIC_KEYS)
+  const usage = ['"Cpu :', '"FreeMem :', '"Disk :'].map((key) => script.indexOf(key))
+  const sensors = ['"CpuClock :', '"CpuTemp :', '"MemClock :'].map((key) => script.indexOf(key))
+  assert.ok(Math.max(...usage) < Math.min(...sensors))
+})
+
+test('windows collect omits disks when the timeout hits inside the disk loop', async (t) => {
+  t.mock.method(console, 'warn', () => {})
+  const exec = async (_cmd, args) => {
+    if (args[3].includes('DiskTemp :')) return { stdout: 'DiskTemp : C:|41\r\n' }
+    throw Object.assign(new Error('timeout'), { stdout: `Cpu : 20\r\nFreeMem : 250\r\nTotalMem : 1000\r\nDisk : C:|${100 * GiB}|${400 * GiB}|\r\n` })
+  }
+  assert.deepEqual(await collectWindowsMetrics({ exec, select: ['cpu_usage', 'memory_usage', 'disk_usage', 'disk_temp'] }), {
+    cpuUsage: 20,
+    memoryUsage: 75,
+  })
 })

@@ -100,7 +100,7 @@ const getDiskUsage = async () => {
 const MAX_DISKS = 32
 
 // Parses `df -P -k` output into one entry per real block-device volume.
-export const parseDfDisks = (stdout, platform = os.platform()) => {
+export const parseDfDisks = (stdout, platform = os.platform(), images) => {
   const disks = []
   const seen = new Set()
   const lines = stdout.trim().split('\n').slice(1)
@@ -112,6 +112,7 @@ export const parseDfDisks = (stdout, platform = os.platform()) => {
     if (!source?.startsWith('/dev/') || source === '/dev/fuse' || source.startsWith('/dev/loop') || !mount || seen.has(source)) continue
     if (platform === 'linux' && mount !== '/') continue
     if (platform === 'darwin' && (mount === '/' || (mount.startsWith('/System/Volumes/') && mount !== '/System/Volumes/Data'))) continue
+    if (images && mount !== '/System/Volumes/Data' && (images.mounts.has(mount) || images.disks.has(baseDisk(source)))) continue
     const container = platform === 'darwin' ? source.replace(/^(\/dev\/disk\d+).*$/, '$1') : source
     if (seen.has(container)) continue
     const size = Number(cols[1])
@@ -124,10 +125,41 @@ export const parseDfDisks = (stdout, platform = os.platform()) => {
   return disks.slice(0, MAX_DISKS)
 }
 
+const baseDisk = (device) => device.match(/^\/dev\/(disk\d+)(?:s\d+)*$/)?.[1]
+
+// Parses `hdiutil info` output: the base disks and mount points of attached disk images.
+export const parseHdiutilInfo = (stdout) => {
+  const disks = new Set()
+  const mounts = new Set()
+  for (const line of stdout.split('\n')) {
+    const [device, , ...rest] = line.split('\t')
+    const disk = baseDisk(device.trim())
+    if (!disk) continue
+    disks.add(disk)
+    const mount = rest.join('\t').trim()
+    if (mount) mounts.add(mount)
+  }
+  return { disks, mounts }
+}
+
+// A mounted .dmg is always full, so it must not count towards disk usage.
+const getDiskImages = async () => {
+  if (os.platform() !== 'darwin') return undefined
+  try {
+    const { stdout } = await execFileAsync('hdiutil', ['info'], { timeout: 5000, killSignal: 'SIGKILL' })
+    return parseHdiutilInfo(stdout)
+  } catch {
+    return undefined
+  }
+}
+
 const getDisks = async () => {
   try {
-    const { stdout } = await execFileAsync('df', os.platform() === 'linux' ? ['-P', '-k', '/'] : ['-P', '-k'], { timeout: 10000 })
-    const disks = parseDfDisks(stdout).filter((disk) => {
+    const [{ stdout }, images] = await Promise.all([
+      execFileAsync('df', os.platform() === 'linux' ? ['-P', '-k', '/'] : ['-P', '-k'], { timeout: 10000 }),
+      getDiskImages(),
+    ])
+    const disks = parseDfDisks(stdout, os.platform(), images).filter((disk) => {
       if (os.platform() !== 'linux') return true
       try { return fs.statSync(disk.source).isBlockDevice() } catch { return false }
     })

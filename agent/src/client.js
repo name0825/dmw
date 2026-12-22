@@ -3,7 +3,7 @@ import { getSelfNetworkInfo } from './network.js'
 import { currentVersion } from './update.js'
 
 export const pairWithServer = async (serverUrl, pairingCode, name) => {
-  const netInfo = getSelfNetworkInfo()
+  const netInfo = await getSelfNetworkInfo(serverUrl)
   if (!netInfo) {
     throw new Error('사용 가능한 네트워크 인터페이스(IPv4/MAC)를 찾을 수 없습니다.')
   }

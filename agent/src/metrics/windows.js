@@ -23,6 +23,15 @@ export const buildPsScript = (select, { diskTemp = true } = {}) => {
   if (sel.has('memory_usage')) {
     lines.push('try { $o = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; "FreeMem : $([long]$o.FreePhysicalMemory)"; "TotalMem : $([long]$o.TotalVisibleMemorySize)" } catch {}')
   }
+  const withDiskTemp = diskTemp && sel.has('disk_temp')
+  if (sel.has('disk_usage') || withDiskTemp) {
+    lines.push('$temps = @{}')
+    if (withDiskTemp) {
+      lines.push(DISK_TEMP_PROBE)
+    }
+    lines.push('try { foreach ($d in Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction Stop) { if ($d.Size -gt 0) { $t = \'\'; try { $n = [string](Get-Partition -DriveLetter $d.DeviceID.Substring(0,1) -ErrorAction Stop).DiskNumber; if ($temps.ContainsKey($n)) { $t = $temps[$n] } } catch {}; "Disk : $($d.DeviceID)|$([long]$d.FreeSpace)|$([long]$d.Size)|$t" } }; "DisksDone : 1" } catch {}')
+  }
+  // Slow optional sensors go last so a timeout still leaves the usage lines above.
   if (sel.has('cpu_clock')) {
     lines.push('$c = 0; try { $p = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name=\'_Total\'" -ErrorAction Stop; $c = [int][math]::Round($p.ProcessorFrequency * $p.PercentProcessorPerformance / 100) } catch {}; if ($c -le 0) { try { $c = [int](Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object -Property CurrentClockSpeed -Maximum).Maximum } catch {} }; if ($c -gt 0) { "CpuClock : $c" }')
   }
@@ -31,14 +40,6 @@ export const buildPsScript = (select, { diskTemp = true } = {}) => {
   }
   if (sel.has('memory_clock')) {
     lines.push('try { $m = Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop | Measure-Object -Property ConfiguredClockSpeed -Maximum; if ($m.Maximum -gt 0) { "MemClock : $([int]$m.Maximum)" } } catch {}')
-  }
-  const withDiskTemp = diskTemp && sel.has('disk_temp')
-  if (sel.has('disk_usage') || withDiskTemp) {
-    lines.push('$temps = @{}')
-    if (withDiskTemp) {
-      lines.push(DISK_TEMP_PROBE)
-    }
-    lines.push('try { foreach ($d in Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction Stop) { if ($d.Size -gt 0) { $t = \'\'; try { $n = [string](Get-Partition -DriveLetter $d.DeviceID.Substring(0,1) -ErrorAction Stop).DiskNumber; if ($temps.ContainsKey($n)) { $t = $temps[$n] } } catch {}; "Disk : $($d.DeviceID)|$([long]$d.FreeSpace)|$([long]$d.Size)|$t" } } } catch {}')
   }
   return lines.join('\n')
 }
@@ -130,7 +131,16 @@ export const collectWindowsMetrics = async ({ exec = execFileAsync, select } = {
   const diskTempScript = buildDiskTempScript(select)
   if (!script && !diskTempScript) return {}
   let failed = false
-  const run = async (command, timeout, label) => {
+  let disksCut = false
+  // Keep the lines finished before the failure; a cut-off last line could parse as a wrong value,
+  // and a half-listed set of disks would be stored as complete.
+  const salvage = (partial) => {
+    const lines = partial.slice(0, partial.lastIndexOf('\n') + 1)
+    if (/^DisksDone\b/m.test(lines)) return lines
+    disksCut = true
+    return lines.replace(/^Disk :.*$/gm, '')
+  }
+  const run = async (command, timeout, label, recover = () => '') => {
     if (!command) return ''
     try {
       const { stdout } = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout })
@@ -138,15 +148,17 @@ export const collectWindowsMetrics = async ({ exec = execFileAsync, select } = {
     } catch (error) {
       failed = true
       console.warn(`[metrics] PowerShell ${label} 수집 실패: ${error.message}`)
-      return ''
+      return recover(error.stdout ?? '')
     }
   }
   const [stdout, diskTempStdout] = await Promise.all([
-    run(script, POWERSHELL_TIMEOUT_MS, '메트릭'),
+    run(script, POWERSHELL_TIMEOUT_MS, '메트릭', salvage),
     run(diskTempScript, DISK_TEMP_TIMEOUT_MS, '디스크 온도'),
   ])
   const metrics = parseWindowsOutput(`${stdout}\n${diskTempStdout}`, select)
   const sel = normalizeSelect(select)
-  if (!failed && !metrics.disks && metrics.diskUsage === undefined && (sel.has('disk_usage') || sel.has('disk_temp'))) metrics.disks = []
+  // Temperature-only entries from the other run must not stand in for the missing usage list.
+  if (disksCut && sel.has('disk_usage')) delete metrics.disks
+  if (!failed &&!metrics.disks && metrics.diskUsage === undefined && (sel.has('disk_usage') || sel.has('disk_temp'))) metrics.disks = []
   return metrics
 }

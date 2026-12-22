@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { getStateDir, readState, writeState, acquireLock } from './credentials.js'
+import { stableNodePath } from './autostart.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const currentVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version
@@ -80,7 +81,7 @@ export const checkForUpdate = async ({ fetchImpl = fetch, version = currentVersi
         return fs.existsSync(existing) && fs.readFileSync(existing, 'utf8') === content
       })
       if (matches) {
-        const check = spawnSync(process.execPath, [path.join(destination, 'src/index.js'), '--help'], { timeout: 15000, encoding: 'utf8', windowsHide: true })
+        const check = spawnSync(stableNodePath(), [path.join(destination, 'src/index.js'), '--help'], { timeout: 15000, encoding: 'utf8', windowsHide: true })
         if (check.error || check.status !== 0) throw new Error('기존 업데이트 시작 검증 실패')
         activatePending(next)
         return 'installed'
@@ -103,7 +104,7 @@ export const checkForUpdate = async ({ fetchImpl = fetch, version = currentVersi
         fs.mkdirSync(path.dirname(target), { recursive: true })
         fs.writeFileSync(target, content, { mode: 0o600, flag: 'wx' })
       }
-      const check = spawnSync(process.execPath, [path.join(staging, 'src/index.js'), '--help'], { timeout: 15000, encoding: 'utf8', windowsHide: true })
+      const check = spawnSync(stableNodePath(), [path.join(staging, 'src/index.js'), '--help'], { timeout: 15000, encoding: 'utf8', windowsHide: true })
       if (check.error || check.status !== 0) throw new Error(`새 버전 시작 검증 실패: ${check.error?.message || check.stderr}`)
       fs.renameSync(staging, destination)
     } catch (error) {

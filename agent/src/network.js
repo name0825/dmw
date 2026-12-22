@@ -1,4 +1,5 @@
 import os from 'node:os'
+import dgram from 'node:dgram'
 import { execFileSync } from 'node:child_process'
 
 const NULL_MAC = '00:00:00:00:00:00'
@@ -19,20 +20,41 @@ const resolveMac = (name, mac) => {
   return mac
 }
 
-// Picks the first non-internal IPv4 interface with a real MAC address.
-export const getSelfNetworkInfo = () => {
-  const interfaces = os.networkInterfaces()
+const VIRTUAL_ADAPTER = /vethernet|virtualbox|vmware|docker|^br-|veth|utun|^tun|^tap|tailscale|zerotier|wsl/i
 
-  for (const name of Object.keys(interfaces)) {
-    for (const info of interfaces[name] || []) {
-      if (info.family !== 'IPv4' || info.internal || !info.mac || info.mac === NULL_MAC) continue
-      const mac = resolveMac(name, info.mac)
-      if (!mac || mac === NULL_MAC || mac === MACOS_MASKED_MAC) continue
-      // 멀티홈 환경(VPN·가상 어댑터 등)에서는 열거 순서에 따라 엉뚱한 인터페이스가
-      // 선택될 수 있으므로, 페어링 전에 어떤 인터페이스를 골랐는지 남긴다.
-      console.log(`네트워크 인터페이스 선택: ${name} (MAC: ${mac}, IP: ${info.address})`)
-      return { macAddress: mac, ipAddress: info.address }
-    }
+// UDP connect는 패킷을 보내지 않고 OS 라우팅이 고른 로컬 주소만 정한다.
+const udpLocalAddress = (serverUrl) => new Promise((resolve) => {
+  let socket
+  const done = (address) => {
+    try { socket?.close() } catch {}
+    resolve(address)
+  }
+  try {
+    const url = new URL(serverUrl)
+    socket = dgram.createSocket('udp4')
+    socket.once('error', () => done(null))
+    socket.connect(Number(url.port) || (url.protocol === 'https:' ? 443 : 80), url.hostname, (error) => done(error ? null : socket.address().address))
+  } catch {
+    done(null)
+  }
+})
+
+// Prefers the IPv4 interface that routes to the server, else the first real one with virtual adapters last.
+export const getSelfNetworkInfo = async (serverUrl, { interfaces = os.networkInterfaces(), localAddressFor = udpLocalAddress } = {}) => {
+  const localAddress = await localAddressFor(serverUrl)
+  const rank = ([name, info]) => info.address === localAddress ? 0 : VIRTUAL_ADAPTER.test(name) ? 2 : 1
+  const candidates = Object.entries(interfaces)
+    .flatMap(([name, infos]) => (infos || []).map((info) => [name, info]))
+    .filter(([, info]) => info.family === 'IPv4' && !info.internal && info.mac && info.mac !== NULL_MAC)
+    .sort((a, b) => rank(a) - rank(b))
+
+  for (const [name, info] of candidates) {
+    const mac = resolveMac(name, info.mac)
+    if (!mac || mac === NULL_MAC || mac === MACOS_MASKED_MAC) continue
+    // 멀티홈 환경(VPN·가상 어댑터 등)에서는 엉뚱한 인터페이스가 선택될 수 있으므로,
+    // 페어링 전에 어떤 인터페이스를 골랐는지 남긴다.
+    console.log(`네트워크 인터페이스 선택: ${name} (MAC: ${mac}, IP: ${info.address})`)
+    return { macAddress: mac, ipAddress: info.address }
   }
 
   return null

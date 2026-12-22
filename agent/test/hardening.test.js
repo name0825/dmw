@@ -7,6 +7,68 @@ import path from 'node:path'
 import { collectWindowsMetrics } from '../src/metrics/windows.js'
 import { parseVmStat } from '../src/metrics/unix.js'
 import { ensureStateDir } from '../src/credentials.js'
+import { autostartNodePath, installLauncher, stableNodePath } from '../src/autostart.js'
+import { getSelfNetworkInfo } from '../src/network.js'
+
+const brewNode = '/opt/homebrew/Cellar/node/22.1.0/bin/node'
+const fakeFs = (links) => ({
+  realpathSync: (file) => { if (!(file in links)) throw new Error('ENOENT'); return links[file] },
+  existsSync: (file) => file in links,
+})
+
+test('a Homebrew Cellar node path resolves to the stable link', () => {
+  const opt = '/opt/homebrew/opt/node/bin/node'
+  const bin = '/opt/homebrew/bin/node'
+  assert.equal(stableNodePath(brewNode, fakeFs({ [brewNode]: brewNode, [opt]: brewNode, [bin]: brewNode })), opt)
+  assert.equal(stableNodePath(brewNode, fakeFs({ [brewNode]: brewNode, [opt]: '/other/node', [bin]: brewNode })), bin)
+  assert.equal(stableNodePath(brewNode, fakeFs({ [brewNode]: brewNode, [bin]: '/other/node' })), brewNode)
+  assert.equal(stableNodePath(brewNode, fakeFs({ [bin]: '/opt/homebrew/Cellar/node/23.0.0/bin/node' })), bin)
+  assert.equal(stableNodePath(brewNode, fakeFs({})), brewNode)
+  assert.equal(stableNodePath('/usr/local/bin/node', fakeFs({})), '/usr/local/bin/node')
+})
+
+test('the autostart entry keeps the opt link even after it moved to a newer version', () => {
+  const opt = '/opt/homebrew/opt/node/bin/node'
+  const upgraded = fakeFs({ [brewNode]: brewNode, [opt]: '/opt/homebrew/Cellar/node/23.0.0/bin/node' })
+  assert.equal(autostartNodePath(brewNode, upgraded), opt)
+  assert.equal(stableNodePath(brewNode, upgraded), brewNode)
+  assert.equal(autostartNodePath(brewNode, fakeFs({ [brewNode]: brewNode })), brewNode)
+})
+
+test('the generated launcher spawns through the stable node path', () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'dmw-launcher-'))
+  const saved = process.env.DMW_STATE_DIR
+  process.env.DMW_STATE_DIR = state
+  try {
+    const source = fs.readFileSync(installLauncher(), 'utf8')
+    assert.match(source, /spawn\(stableNodePath\(\), /)
+    const embedded = /const stableNodePath = ([\s\S]*?\n\});?\n/.exec(source)[1]
+    const resolve = new Function('fs', `return (${embedded})`)(fs)
+    assert.equal(resolve(brewNode, fakeFs({ '/opt/homebrew/bin/node': brewNode, [brewNode]: brewNode })), '/opt/homebrew/bin/node')
+  } finally {
+    if (saved === undefined) delete process.env.DMW_STATE_DIR
+    else process.env.DMW_STATE_DIR = saved
+    fs.rmSync(state, { recursive: true, force: true })
+  }
+})
+
+test('network info follows the route to the server and otherwise puts virtual adapters last', async () => {
+  const entry = (address, mac) => [{ family: 'IPv4', internal: false, address, mac }]
+  const interfaces = {
+    'vEthernet (WSL)': entry('172.20.0.1', '00:15:5d:00:00:01'),
+    Ethernet: entry('192.168.0.5', 'aa:bb:cc:00:00:01'),
+    'Wi-Fi': entry('10.0.0.5', 'aa:bb:cc:00:00:02'),
+  }
+  const pick = async (local) => (await getSelfNetworkInfo('http://server:3001', { interfaces, localAddressFor: async () => local })).ipAddress
+  const log = console.log
+  console.log = () => {}
+  try {
+    assert.equal(await pick('10.0.0.5'), '10.0.0.5')
+    assert.equal(await pick(null), '192.168.0.5')
+    assert.equal(await pick('127.0.0.1'), '192.168.0.5')
+    assert.equal((await getSelfNetworkInfo('http://127.0.0.1:3001', { interfaces })).ipAddress, '192.168.0.5')
+  } finally { console.log = log }
+})
 
 const quiet = async (fn) => {
   const original = console.warn

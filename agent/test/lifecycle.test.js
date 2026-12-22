@@ -572,6 +572,39 @@ test('CLI unpair sends the stored key to the server and clears local credentials
   })
 })
 
+test('running agent drops credentials only on the DMW server rejection, not on other 401/403', async () => {
+  await withStateDir(async (state) => {
+    const credentials = path.join(state, 'credentials.json')
+    const replies = [
+      [401, 'text/html', '<html>Unauthorized</html>'],
+      [403, 'application/json', JSON.stringify({ message: 'Blocked by WAF' })],
+      [401, 'application/json', JSON.stringify({ message: 'Invalid or missing API key' })],
+    ]
+    const kept = []
+    const { server, url } = await startServer((request, result) => {
+      kept.push(fs.existsSync(credentials))
+      const [status, type, body] = replies[Math.min(kept.length, replies.length) - 1]
+      result.writeHead(status, { 'Content-Type': type })
+      result.end(body)
+    })
+    fs.writeFileSync(credentials, JSON.stringify({ serverUrl: url, deviceId: 1, apiKey: 'key' }))
+    const child = spawn(process.execPath, [agentEntry, '--background', '--interval', '1000', '--no-update'], { env: { ...process.env, DMW_STATE_DIR: state, DMW_STUB_METRICS: '1', NODE_ENV: 'test' }, stdio: 'ignore' })
+    try {
+      await new Promise((resolve, reject) => {
+        const wait = setInterval(() => {
+          if (kept.length >= 3 && !fs.existsSync(credentials)) { clearTimeout(timeout); clearInterval(wait); resolve() }
+        }, 20)
+        const timeout = setTimeout(() => { clearInterval(wait); reject(new Error(`credentials not removed after ${kept.length} heartbeats`)) }, 15000)
+      })
+      assert.deepEqual(kept, [true, true, true])
+    } finally {
+      child.kill('SIGTERM')
+      await new Promise((resolve) => child.once('exit', resolve))
+      await new Promise((resolve) => server.close(resolve))
+    }
+  })
+})
+
 test('running agent applies a replacement credential without restart', async () => {
   await withStateDir(async (state) => {
     const keys = []
