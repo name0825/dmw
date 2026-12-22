@@ -96,7 +96,7 @@ http://localhost:5173 을 엽니다. 직접 실행할 때는 `docker compose -f 
 | `VITE_API_BASE` / `VITE_WS_BASE` | 빈 값 | 웹 빌드 시 API/WS 베이스 URL 강제 (보통 비워 둠) |
 | `DMW_DOCKER` | `0` | `1`이면 `start.*`가 Docker 모드로 실행 |
 
-Compose 스택에서는 `PORT=3001`, `BIND_HOST=127.0.0.1`, `NODE_ENV=production`, `DB_PATH=/app/data/dmw.db`가 compose 파일에 고정되어 있고, DB는 `dmw_data` 볼륨에 저장됩니다.
+Compose 스택에서는 `PORT=3001`, `BIND_HOST=127.0.0.1`, `NODE_ENV=production`, `DB_PATH=/app/data/dmw.db`가 compose 파일에 고정되어 있고, DB는 `dmw_data` 볼륨에 저장됩니다(개발용 override는 `dmw_dev_data`).
 
 ## 에이전트 설치·페어링
 

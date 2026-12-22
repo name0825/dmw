@@ -30,6 +30,7 @@ export const useAuth = (
   const clearSession = useCallback(() => {
     bumpSessionEpoch()
     setToken('')
+    setLogin(prev => ({ ...prev, password: '' }))
     onSessionClearedRef.current()
   }, [])
 
@@ -108,6 +109,7 @@ export const useAuth = (
       bumpSessionEpoch()
       notifySessionChange()
       setToken(data.accessToken)
+      setLogin(prev => ({ ...prev, password: '' }))
       setMessage('로그인 성공')
     } catch {
       setMessage('네트워크 오류로 요청에 실패했습니다.')

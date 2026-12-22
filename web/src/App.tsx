@@ -731,7 +731,7 @@ export default function App() {
                 {pairingInfo.targetDeviceName && <small>대상 디바이스: {pairingInfo.targetDeviceName}</small>}
                 <div className="pairing-code">{pairingInfo.code}</div>
                 <small>유효시간: {new Date(pairingInfo.expiresAt).toLocaleString()}</small>
-                <small>서버 주소: {apiBase}</small>
+                <small>서버 주소: {new URL(apiBase, window.location.origin).href}</small>
                 <div className="action-row">
                   <button className="secondary" onClick={copyPairingCode}>코드 복사</button>
                 </div>

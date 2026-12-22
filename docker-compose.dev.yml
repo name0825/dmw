@@ -17,6 +17,8 @@ services:
     volumes:
       - ./server:/app/server
       - /app/server/node_modules
+      # Overrides the base dmw_data mount (same target) so dev never touches prod data.
+      - dmw_dev_data:/app/data
 
   web:
     build:
@@ -26,3 +28,6 @@ services:
     volumes:
       - ./web:/app/web
       - /app/web/node_modules
+
+volumes:
+  dmw_dev_data:
